@@ -1,0 +1,524 @@
+/// Lo que la aplicación puede pedir. Recibe identificadores, nunca rutas de resultados.
+/// Lo usa un solo hilo, así que un análisis y una operación de archivos no pueden cruzarse.
+namespace drain.engine
+
+const PLAN_MS: i64 = 600_000
+const DAY_MS: i64 = 86_400_000
+const GB: f64 = 1073741824.0
+
+pub struct Config {
+    pub data: str
+    pub home: str = ""
+    pub local: str = ""
+    pub roaming: str = ""
+    /// Carpetas del sistema que nunca se tocan.
+    pub system: Vec<str> = []
+    pub volume_base: str = ""
+    /// Tiempo sin escrituras que se exige antes de mover una caché.
+    pub quiet_ms: i64 = 600_000
+    /// Buscar carpetas `Dev` en cada unidad.
+    pub drives: bool = true
+}
+
+@derive(Copy, Eq, Show)
+pub struct Delta {
+    pub bytes: i64
+    pub since: i64
+    pub until: i64
+    /// No existía en la medición anterior.
+    pub is_new: bool
+}
+
+@derive(Copy, Eq, Show)
+pub enum NoDelta { Nothing, First, Scope, Partial }
+
+pub struct Row { pub id: str, pub e: drain.scan.Entry, pub delta: Option<Delta> }
+
+pub struct Results {
+    pub scan: drain.store.ScanRow
+    pub rows: Vec<Row>
+    pub reviewable: u64
+    pub protected: u64
+    pub projects: u64
+    pub delta: Option<Delta>
+    pub no_delta: NoDelta
+    /// Las carpetas elegidas cambiaron después de este análisis.
+    pub stale_scope: bool
+}
+
+pub struct Suggestion { pub id: str, pub kind: drain.rules.RootKind, pub label: str, pub path: str }
+
+pub struct View {
+    pub roots: Vec<drain.scan.Root> = []
+    pub exclusions: Vec<drain.store.Exclusion> = []
+    pub suggestions: Vec<Suggestion> = []
+    pub settings: drain.store.Settings = drain.store.Settings {}
+    pub results: Option<Results> = .None
+    pub held: Vec<drain.store.Held> = []
+    pub held_bytes: u64 = 0
+    pub freed: u64 = 0
+    pub notice: str = ""
+}
+
+pub struct PlanItem {
+    pub id: str
+    pub kind: drain.rules.Kind
+    pub project: str
+    pub short: str
+    pub path: str
+    pub bytes: u64
+    /// Si tiene motivo, no forma parte de la operación.
+    pub blocked: str
+}
+
+@derive(Copy, Eq, Show)
+pub enum PlanKind { Move, Purge }
+
+pub struct Plan { pub id: str, pub kind: PlanKind, pub items: Vec<PlanItem>, pub bytes: u64, pub count: u64 }
+
+pub struct Done { pub project: str, pub short: str, pub bytes: u64, pub reason: str }
+
+pub struct Report { pub kind: PlanKind, pub done: Vec<Done> = [], pub skipped: Vec<Done> = [], pub bytes: u64 = 0 }
+
+struct Pending { id: str, kind: PlanKind, ids: Vec<str>, created: i64 }
+
+pub struct Engine {
+    pub config: Config
+    pub store: drain.store.Store
+    pub fault: drain.quarantine.Fault = .None
+    priv plan: Option<Pending> = .None
+    priv notice: str = ""
+    priv found: Vec<Suggestion> = []
+}
+
+priv fn no(why: str) fails { drain.store.Problem } { fail drain.store.Problem { why: why.clone() } }
+
+priv fn row_id(scan: u64, key: str) -> str { "$scan-$key" }
+
+fn reviewable(entries: Vec<drain.scan.Entry>) -> u64 {
+    let n: u64 = 0
+    for e in entries { if e.safety != .Protected { n += e.allocated } }
+    n
+}
+
+priv fn random_id() -> str needs { std.sys.Random } fails { drain.store.Problem } {
+    let b = std.sys.Random.bytes(16) catch { _ => { fail drain.store.Problem { why: "Windows no pudo generar un identificador." } } }
+    std.enc.hex_32(std.crypto.sha256(b))[0..32].clone()
+}
+
+pub fn open(config: Config) -> Engine needs { drain.os.Files, std.sys.Fs } fails { drain.store.Problem } {
+    let c = config.clone()
+    if drain.os.gone(c.data) {
+        if drain.os.parent(c.data) is .Some(up) { std.sys.Fs.make_dir_all(up) catch { std.sys.IoError { .. } => { fail drain.store.Problem { why: "No se pudo crear la carpeta de datos." } } } }
+        drain.os.make_dir(c.data, true) catch { f => { fail drain.store.Problem { why: "No se pudo crear la carpeta de datos (${f.text()})." } } }
+    }
+    c.data = real_path(c.data, .Look) catch { f => { fail drain.store.Problem { why: "No se pudo abrir la carpeta de datos (${f.text()})." } } }
+    let (store, notice) = drain.store.open(c.data)?
+    let pending = drain.quarantine.recover(mut store)
+    if pending > 0 && notice.is_empty() { notice = "Drain se cerró en medio de una operación. Revisé la cuarentena y actualicé su estado." }
+    Engine { config: move c, store: move store, notice }
+}
+
+priv fn real_path(path: str, access: drain.os.Access) -> str needs { drain.os.Files } fails { drain.os.Fail } {
+    let h = drain.os.open(path, access)?
+    defer drain.os.close(h)
+    drain.os.final_path(h)?
+}
+
+priv fn Engine.scope(g: Engine) -> str {
+    let parts: Vec<str> = []
+    for r in g.store.state.roots { parts.push("${r.kind}|${std.text.lower(r.path)}|${r.volume}|${r.file_id}") }
+    for x in g.store.state.exclusions { parts.push("x|${std.text.lower(x.path)}") }
+    parts.sort()
+    let all = "${drain.scan.DETECTOR_VERSION}"
+    for p in parts { all.push("\n$p") }
+    drain.os.sha(all)
+}
+
+// Orígenes
+
+struct Folder { path: str, volume: u64, id: u64, names: Vec<str>, link: bool }
+
+priv fn look(path: str) -> Folder needs { drain.os.Files } fails { drain.os.Fail } {
+    let h = drain.os.open(path, .List)?
+    defer drain.os.close(h)
+    let i = drain.os.info(h)?
+    let names: Vec<str> = []
+    if i.is_dir() && !i.is_link() { for item in drain.os.list(h)? { names.push(item.name.clone()) } }
+    Folder { path: drain.os.final_path(h)?, volume: i.volume, id: i.id, names, link: i.is_link() || !i.is_dir() }
+}
+
+pub fn Engine.add_root(mut g: Engine, path: str, kind: drain.rules.RootKind, alias: str = "") needs { drain.os.Files } fails { drain.store.Problem } {
+    let f = look(path) catch { f => { fail drain.store.Problem { why: "No se pudo abrir esa carpeta (${f.text()})." } } }
+    if f.link { no("Elegí una carpeta real, no un enlace.")? }
+    if f.path.starts_with("\\\\") { no("Las unidades de red no están soportadas.")? }
+    for a in g.config.system { if drain.os.within(f.path, a) { no("Esa carpeta es del sistema.")? } }
+    if drain.os.within(f.path, g.config.data) { no("Esa carpeta es de Drain.")? }
+    if !kind.looks_right(f.names) { no("Esa carpeta no parece un origen de ${kind.label()}.")? }
+    for r in g.store.state.roots { if r.volume == f.volume && r.file_id == f.id { no("Esa carpeta ya está en la lista.")? } }
+    let id = g.store.new_id()
+    g.store.state.roots.push(drain.scan.Root { id, path: f.path, kind, alias: clean_alias(alias), volume: f.volume, file_id: f.id })
+    g.store.save()?
+}
+
+fn clean_alias(alias: str) -> str {
+    let a = std.text.trim(alias)
+    let n: u64 = 0
+    let out = ""
+    for c in a.chars() { if n < 40 { out.push_char(c) }; n += 1 }
+    out
+}
+
+pub fn Engine.set_alias(mut g: Engine, id: u64, alias: str) needs { drain.os.Files } fails { drain.store.Problem } {
+    for i in 0..g.store.state.roots.len() { if g.store.state.roots[i].id == id { g.store.state.roots[i].alias = clean_alias(alias) } }
+    g.store.save()?
+}
+
+pub fn Engine.remove_root(mut g: Engine, id: u64) needs { drain.os.Files } fails { drain.store.Problem } {
+    g.store.state.roots.retain({ r => r.id != id })
+    g.store.save()?
+}
+
+priv fn Engine.exclude(mut g: Engine, path: str) needs { drain.os.Files } fails { drain.store.Problem } {
+    for x in g.store.state.exclusions { if drain.os.within(path, x.path) { return } }
+    let id = g.store.new_id()
+    g.store.state.exclusions.push(drain.store.Exclusion { id, path: path.clone() })
+    g.store.save()?
+}
+
+pub fn Engine.exclude_path(mut g: Engine, path: str) needs { drain.os.Files } fails { drain.store.Problem } {
+    let real = real_path(path, .Look) catch { f => { fail drain.store.Problem { why: "No se pudo abrir esa carpeta (${f.text()})." } } }
+    g.exclude(real)?
+}
+
+pub fn Engine.exclude_row(mut g: Engine, id: str) needs { drain.os.Files } fails { drain.store.Problem } {
+    let e = g.entry(id)?
+    g.exclude(e.path)?
+}
+
+pub fn Engine.remove_exclusion(mut g: Engine, id: u64) needs { drain.os.Files } fails { drain.store.Problem } {
+    g.store.state.exclusions.retain({ x => x.id != id })
+    g.store.save()?
+}
+
+pub fn Engine.set_settings(mut g: Engine, s: drain.store.Settings) needs { drain.os.Files } fails { drain.store.Problem } {
+    let v = s
+    if v.threshold_gb < 1 { v.threshold_gb = 1 }
+    if v.threshold_gb > 1000 { v.threshold_gb = 1000 }
+    g.store.state.settings = v
+    g.store.save()?
+}
+
+pub fn Engine.dismiss_notice(mut g: Engine) { g.notice = "" }
+
+priv fn suggest(mut out: Vec<Suggestion>, kind: drain.rules.RootKind, label: str, path: str) { out.push(Suggestion { id: "", kind, label: label.clone(), path: path.clone() }) }
+
+/// Lugares conocidos. Solo se mira si existen y cómo se llaman las carpetas, nunca la configuración.
+priv fn Engine.candidates(g: Engine) -> Vec<Suggestion> needs { drain.os.Files } {
+    let out: Vec<Suggestion> = []
+    let home = g.config.home.clone()
+    if !home.is_empty() {
+        for n in ["Dev", "Projects", "source\\repos", "code"] { suggest(mut out, .Folder, "Proyectos", drain.os.join(home, n)) }
+        suggest(mut out, .T3, "T3 Code", "$home\\.t3\\worktrees")
+        suggest(mut out, .Claude, "Claude Code", "$home\\.claude")
+        suggest(mut out, .Codex, "Codex", "$home\\.codex")
+        let base = "$home\\.t3\\userdata\\providers"
+        let names = try { look(base)?.names } catch { drain.os.Fail { .. } => [] }
+        for n in names {
+            suggest(mut out, .Claude, "Claude Code de T3 Code", "$base\\$n\\claude")
+            suggest(mut out, .Codex, "Codex de T3 Code", "$base\\$n\\codex")
+        }
+    }
+    if g.config.drives {
+        for d in ["C", "D", "E", "F", "G", "H"] { suggest(mut out, .Folder, "Proyectos", "$d:\\Dev") }
+    }
+    if !g.config.local.is_empty() {
+        suggest(mut out, .Npm, "Caché de npm", "${g.config.local}\\npm-cache")
+        suggest(mut out, .Pnpm, "Almacén de pnpm", "${g.config.local}\\pnpm\\store")
+        suggest(mut out, .Pip, "Caché de pip", "${g.config.local}\\pip\\Cache")
+    }
+    if !g.config.roaming.is_empty() { suggest(mut out, .Npm, "Caché de npm", "${g.config.roaming}\\npm-cache") }
+    out
+}
+
+/// Busca carpetas para ofrecer. Ninguna se agrega sin que alguien la elija.
+pub fn Engine.look_around(mut g: Engine) needs { drain.os.Files } {
+    let seen: Set<(u64, u64)> = Set.new()
+    let found: Vec<Suggestion> = []
+    for r in g.store.state.roots { let _ = seen.insert((r.volume, r.file_id)) }
+    for c in g.candidates() {
+        let f = look(c.path) catch { drain.os.Fail { .. } => continue }
+        if f.link || !c.kind.looks_right(f.names) || !seen.insert((f.volume, f.id)) { continue }
+        found.push(Suggestion { id: drain.os.sha(std.text.lower(f.path))[0..16].clone(), kind: c.kind, label: c.label.clone(), path: f.path })
+    }
+    g.found = move found
+}
+
+pub fn Engine.accept(mut g: Engine, ids: Vec<str>) needs { drain.os.Files } fails { drain.store.Problem } {
+    for id in ids {
+        let at = for i in 0..g.found.len() { if g.found[i].id == id { break Option.Some(i) } } else { .None }
+        let .Some(i) = at else { no("Esa sugerencia ya no está disponible.")?; return }
+        let s = g.found[i].clone()
+        let alias = if s.kind is .Claude | .Codex && s.label != s.kind.label() { s.label } else { "" }
+        g.add_root(s.path, s.kind, alias)?
+        g.found.retain({ x => x.id != id })
+    }
+}
+
+// Análisis
+
+/// Mide todas las carpetas elegidas. `false` si se canceló: el resultado anterior queda igual.
+pub fn Engine.scan(mut g: Engine, cancel: std.sync.Atomic<u32>, now: i64, progress: (drain.scan.Progress) -> ()) -> bool needs { drain.os.Files, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { drain.store.Problem } {
+    if g.store.state.roots.is_empty() { no("Primero elegí al menos una carpeta.")? }
+    let start = std.sys.Clock.now()
+    let exclusions: Vec<str> = []
+    for x in g.store.state.exclusions { exclusions.push(x.path.clone()) }
+    let skip = g.config.system.clone()
+    skip.push(g.config.data.clone())
+    let o = drain.scan.run(drain.scan.Input { roots: g.store.state.roots.clone(), exclusions, skip, quiet_ms: g.config.quiet_ms, now }, cancel, { p => progress(p) })
+    if o.cancelled { return false }
+    let ms = (std.sys.Clock.now() - start) / 1_000_000
+    let row = drain.store.ScanRow {
+        id: 0, finished: now + ms.to_i64(), duration_ms: ms, scope: g.scope()
+        status: if o.error_count > 0 { .Partial } else { .Complete }
+        files: o.files, dirs: o.dirs, error_count: o.error_count, errors: o.errors.clone(), total: reviewable(o.entries)
+    }
+    g.store.add_scan(move row, o.entries.clone())?
+    g.plan = .None
+    true
+}
+
+/// Medición anterior con la que se compara, según la preferencia.
+priv fn Engine.baseline(g: Engine) -> Option<u64> {
+    let scans = g.store.state.scans.view_of()
+    if scans.len() < 2 { return .None }
+    // Margen de cuatro horas: el análisis diario no cae siempre a la misma hora.
+    let age = match g.store.state.settings.compare { .Previous => 0, .Day => DAY_MS - DAY_MS / 6, .Week => 7 * DAY_MS - DAY_MS / 6 }
+    let last: Option<u64> = .None
+    for i in 1..scans.len() {
+        if scans[i].scope != scans[0].scope { continue }
+        last = .Some(i)
+        if scans[0].finished - scans[i].finished >= age { return .Some(i) }
+    }
+    last
+}
+
+priv fn Engine.results(g: Engine) -> Option<Results> needs { std.sys.Fs } {
+    if g.store.state.scans.is_empty() { return .None }
+    let latest = g.store.state.scans[0].clone()
+    let base: Option<drain.store.ScanRow> = if g.baseline() is .Some(i) { .Some(g.store.state.scans[i].clone()) } else { .None }
+    let before: Map<str, drain.store.Size> = Map.new()
+    if base is .Some(b) { for s in g.store.sizes(b.id) { before.insert(s.key.clone(), s.clone()) } }
+    let moved: Set<str> = Set.new()
+    for h in g.store.held { if h.created >= latest.finished && (h.state.holds_data() || h.state == .Purged) { let _ = moved.insert(h.key.clone()) } }
+    let rows: Vec<Row> = []
+    let shown: Vec<drain.scan.Entry> = []
+    let projects: Set<str> = Set.new()
+    let protected: u64 = 0
+    for e in g.store.entries {
+        if moved.contains(e.key) || g.excluded(e.path) || g.root(e.root_id) is .None { continue }
+        let delta: Option<Delta> = .None
+        if e.complete && base is .Some(b) {
+            if before.lookup(e.key) is .Some(was) {
+                if was.ok { delta = .Some(Delta { bytes: e.allocated.to_i64() - was.bytes.to_i64(), since: b.finished, until: latest.finished, is_new: false }) }
+            } else if b.status == .Complete { delta = .Some(Delta { bytes: e.allocated.to_i64(), since: b.finished, until: latest.finished, is_new: true }) }
+        }
+        if e.safety == .Protected { protected += e.allocated }
+        else if !e.project.is_empty() { let _ = projects.insert(std.text.lower(e.project)) }
+        shown.push(e.clone())
+        rows.push(Row { id: row_id(latest.id, e.key), e: e.clone(), delta })
+    }
+    let delta: Option<Delta> = .None
+    let why: NoDelta = .Nothing
+    if latest.status != .Complete { why = .Partial }
+    else if base is .Some(b) {
+        if b.status == .Complete { delta = .Some(Delta { bytes: latest.total.to_i64() - b.total.to_i64(), since: b.finished, until: latest.finished, is_new: false }) } else { why = .Partial }
+    } else { why = if g.store.state.scans.len() > 1 { .Scope } else { .First } }
+    let stale = latest.scope != g.scope()
+    .Some(Results { scan: latest, rows, reviewable: reviewable(shown), protected, projects: projects.len(), delta, no_delta: why, stale_scope: stale })
+}
+
+priv fn Engine.excluded(g: Engine, path: str) -> bool {
+    for x in g.store.state.exclusions { if drain.os.within(path, x.path) { return true } }
+    false
+}
+
+priv fn Engine.root(g: Engine, id: u64) -> Option<drain.scan.Root> {
+    for r in g.store.state.roots { if r.id == id { return .Some(r.clone()) } }
+    .None
+}
+
+pub fn Engine.view(g: Engine) -> View needs { std.sys.Fs } {
+    let held: Vec<drain.store.Held> = []
+    let bytes: u64 = 0
+    for h in g.store.held {
+        if h.state.holds_data() { bytes += h.print.allocated }
+        if h.state.holds_data() || h.state == .Lost { held.push(h.clone()) }
+    }
+    held.sort_by { a, b => if a.created == b.created { b.print.allocated.cmp(a.print.allocated) } else { b.created.cmp(a.created) } }
+    View {
+        roots: g.store.state.roots.clone(), exclusions: g.store.state.exclusions.clone(), suggestions: g.found.clone(), settings: g.store.state.settings
+        results: g.results(), held, held_bytes: bytes, freed: g.store.state.freed, notice: g.notice.clone()
+    }
+}
+
+/// Busca en el último análisis. Un ID viejo o inventado no sirve.
+priv fn Engine.entry(g: Engine, id: str) -> drain.scan.Entry fails { drain.store.Problem } {
+    if !g.store.state.scans.is_empty() {
+        let scan = g.store.state.scans[0].id
+        for e in g.store.entries { if row_id(scan, e.key) == id { return e.clone() } }
+    }
+    fail drain.store.Problem { why: "Ese resultado ya no está vigente. Volvé a analizar." }
+}
+
+pub fn Engine.row_path(g: Engine, id: str) -> str fails { drain.store.Problem } { g.entry(id)?.path }
+
+// Cuarentena
+
+/// Todo lo que tiene que cumplirse antes de mirar el contenido de la carpeta.
+priv fn Engine.allowed(g: Engine, e: drain.scan.Entry) -> drain.scan.Root needs { drain.os.Files } fails { drain.tree.Blocked } {
+    if !e.movable || !e.kind.movable() || e.safety != .Regenerable { fail drain.tree.Blocked { why: "solo tiene diagnóstico" } }
+    let .Some(root) = g.root(e.root_id) else { fail drain.tree.Blocked { why: "su carpeta ya no está entre las elegidas" } }
+    let (h, info) = drain.tree.open_exact(root.path, .Look, false) catch { b => { fail drain.tree.Blocked { why: "la carpeta elegida ${b.why}" } } }
+    drain.os.close(h)
+    if info.volume != root.volume || info.id != root.file_id { fail drain.tree.Blocked { why: "la carpeta elegida fue reemplazada" } }
+    if !drain.os.within(e.path, root.path) || drain.os.same(e.path, root.path) { fail drain.tree.Blocked { why: "quedó fuera de la carpeta elegida" } }
+    for x in g.store.state.exclusions {
+        if drain.os.within(e.path, x.path) || drain.os.within(x.path, e.path) { fail drain.tree.Blocked { why: "está excluida" } }
+    }
+    for a in g.config.system { if drain.os.within(e.path, a) { fail drain.tree.Blocked { why: "es una zona protegida" } } }
+    if drain.os.within(e.path, g.config.data) { fail drain.tree.Blocked { why: "es una zona protegida" } }
+    root
+}
+
+priv fn unique(ids: Vec<str>) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for id in ids { if seen.insert(id.clone()) { out.push(id.clone()) } }
+    out
+}
+
+priv fn Engine.keep_plan(mut g: Engine, kind: PlanKind, move items: Vec<PlanItem>, now: i64) -> Plan needs { std.sys.Random } fails { drain.store.Problem } {
+    let p = Plan { id: random_id()?, kind, items: move items, bytes: 0, count: 0 }
+    let ids: Vec<str> = []
+    for i in p.items { if i.blocked.is_empty() { p.bytes += i.bytes; p.count += 1; ids.push(i.id.clone()) } }
+    g.plan = .Some(Pending { id: p.id.clone(), kind, ids, created: now })
+    p
+}
+
+/// Consume el plan: cada confirmación sirve una sola vez.
+priv fn Engine.take_plan(mut g: Engine, id: str, kind: PlanKind, now: i64) -> Vec<str> fails { drain.store.Problem } {
+    let ids: Vec<str> = []
+    let ok = false
+    if g.plan is .Some(p) { if p.id == id && p.kind == kind && now >= p.created && now - p.created < PLAN_MS { ids = p.ids.clone(); ok = true } }
+    if !ok { no("La confirmación venció. Revisá la lista de nuevo.")? }
+    g.plan = .None
+    ids
+}
+
+pub fn Engine.plan_move(mut g: Engine, ids: Vec<str>, now: i64) -> Plan needs { drain.os.Files, std.sys.Fs, std.sys.Random } fails { drain.store.Problem } {
+    if ids.is_empty() { no("No elegiste nada para mover.")? }
+    let items: Vec<PlanItem> = []
+    for id in unique(ids) {
+        let e = g.entry(id)?
+        let blocked = try {
+            let _ = g.allowed(e)?
+            let c = drain.tree.check(e.path, e.kind, g.config.quiet_ms, now, false)?
+            drain.os.close(c.handle)
+            let equal = if e.print is .Some(p) { p == c.print } else { false }
+            if equal { "" } else { "cambió desde el análisis. Volvé a analizar" }
+        } catch { drain.tree.Blocked { why } => why }
+        items.push(PlanItem { id: id.clone(), kind: e.kind, project: e.owner(), short: e.short, path: e.path, bytes: e.allocated, blocked })
+    }
+    g.keep_plan(.Move, move items, now)?
+}
+
+pub fn Engine.run_move(mut g: Engine, plan: str, now: i64) -> Report needs { drain.os.Files, std.sys.Fs, std.sys.Random } fails { drain.store.Problem } {
+    let ids = g.take_plan(plan, .Move, now)?
+    let op = random_id()?
+    let r = Report { kind: .Move }
+    for id in ids {
+        let e = g.entry(id)?
+        let slot = random_id()?
+        let why = ""
+        let bytes = e.allocated
+        try {
+            let root = g.allowed(e)?
+            let bases = drain.quarantine.Bases { data: g.config.data.clone(), volume_base: g.config.volume_base.clone() }
+            let h = drain.quarantine.hold(mut g.store, bases, e, root.path, op, slot, g.config.quiet_ms, now, g.fault)?
+            bytes = h.print.allocated
+            if h.state != .Quarantined { why = if h.note.is_empty() { "no se pudo confirmar el movimiento" } else { h.note } }
+        } catch { drain.tree.Blocked { why: reason } => { why = reason } }
+        let ok = why.is_empty()
+        let d = Done { project: e.owner(), short: e.short, bytes, reason: why }
+        if ok { r.bytes += bytes; r.done.push(move d) } else { r.skipped.push(move d) }
+    }
+    r
+}
+
+priv fn Engine.held(g: Engine, id: str) -> drain.store.Held fails { drain.store.Problem } {
+    if g.store.find_held(id) is .Some(h) { return h }
+    fail drain.store.Problem { why: "Ese elemento no está en la cuarentena." }
+}
+
+/// Devuelve un elemento a su lugar. Con `aside`, al lado y con otro nombre.
+pub fn Engine.restore(mut g: Engine, id: str, aside: bool) -> drain.quarantine.Restored needs { drain.os.Files, std.sys.Fs } fails { drain.store.Problem } {
+    let h = g.held(id)?
+    drain.quarantine.restore(mut g.store, mut h, aside, g.fault) catch { b => { fail drain.store.Problem { why: "No se restauró: ${b.why}." } } }
+}
+
+pub fn Engine.plan_purge(mut g: Engine, ids: Vec<str>, now: i64) -> Plan needs { drain.os.Files, std.sys.Fs, std.sys.Random } fails { drain.store.Problem } {
+    if ids.is_empty() { no("No elegiste nada para vaciar.")? }
+    let items: Vec<PlanItem> = []
+    for id in unique(ids) {
+        let h = g.held(id)?
+        items.push(PlanItem { id: id.clone(), kind: h.kind, project: h.project.clone(), short: h.short.clone(), path: h.original.clone(), bytes: h.print.allocated, blocked: drain.quarantine.cannot_purge(h) })
+    }
+    g.keep_plan(.Purge, move items, now)?
+}
+
+pub fn Engine.run_purge(mut g: Engine, plan: str, now: i64) -> Report needs { drain.os.Files, std.sys.Fs } fails { drain.store.Problem } {
+    let ids = g.take_plan(plan, .Purge, now)?
+    let r = Report { kind: .Purge }
+    for id in ids {
+        let h = g.held(id)?
+        let d = Done { project: h.project.clone(), short: h.short.clone(), bytes: 0, reason: "" }
+        try {
+            d.bytes = drain.quarantine.purge(mut g.store, mut h, g.fault)?
+        } catch { drain.tree.Blocked { why } => { d.reason = why } }
+        r.bytes += d.bytes
+        if d.reason.is_empty() { r.done.push(move d) } else { r.skipped.push(move d) }
+    }
+    r
+}
+
+// Avisos
+
+/// Texto del aviso si el último análisis creció más que el umbral y hoy no hubo otro. Vacío si no corresponde.
+pub fn Engine.growth_notice(mut g: Engine, now: i64) -> str needs { drain.os.Files, std.sys.Fs } fails { drain.store.Problem } {
+    let s = g.store.state.settings
+    if !s.notices || s.paused || (g.store.state.last_notice > 0 && now - g.store.state.last_notice < DAY_MS) { return "" }
+    let .Some(r) = g.results() else { return "" }
+    let .Some(d) = r.delta else { return "" }
+    if d.bytes < (s.threshold_gb * 1_073_741_824).to_i64() { return "" }
+    let top = ""
+    let most: i64 = 0
+    for row in r.rows {
+        if row.delta is .Some(x) { if x.bytes > most {
+            most = x.bytes
+            top = " Lo que más creció: ${if row.e.project.is_empty() { row.e.tool.clone() } else { row.e.project.clone() }}, ${row.e.short}."
+        } }
+    }
+    g.store.state.last_notice = now
+    g.store.save()?
+    "Creció ${drain.text.size(d.bytes.to_u64())}.$top"
+}
+
+/// Milisegundos hasta el próximo análisis diario, o `.None` si no corresponde.
+pub fn Engine.next_scan_in(g: Engine, now: i64) -> Option<i64> {
+    let s = g.store.state
+    if !s.settings.daily || s.settings.paused || s.roots.is_empty() { return .None }
+    let last = if s.scans.is_empty() { 0 } else { s.scans[0].finished }
+    let left = last + DAY_MS - now
+    .Some(if left < 0 { 0 } else { left })
+}

@@ -1,0 +1,190 @@
+namespace drain.engine.tests
+
+const HOUR: i64 = 3_600_000
+const DAY: i64 = 86_400_000
+
+test "dos análisis miden el crecimiento exacto" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        drain.fixture.cargo("$r\\dev\\vein", 100_000)?
+        let g = drain.fixture.engine(r)?
+        let .Some(a) = g.view().results else { assert false; return }
+        assert a.delta is .None && a.no_delta == .First && a.projects == 1
+        // 40 clústeres de 4096 bytes en una carpeta que ya se medía.
+        drain.fixture.file("$r\\dev\\vein\\target\\debug\\deps\\nuevo.o", 40 * 4096)?
+        drain.fixture.measure(mut g, 2 * HOUR)?
+        let .Some(b) = g.view().results else { assert false; return }
+        let .Some(d) = b.delta else { assert false; return }
+        assert d.bytes == 40 * 4096
+        assert d.until - d.since >= 2 * HOUR && d.until - d.since < 2 * HOUR + 60_000
+        for row in b.rows {
+            let .Some(x) = row.delta else { assert false; return }
+            assert x.bytes == (if row.e.kind == .CargoOutput { 40 * 4096 } else { 0 })
+        }
+        // Sin cambios, la diferencia es cero.
+        drain.fixture.measure(mut g, 3 * HOUR)?
+        let .Some(c) = g.view().results else { assert false; return }
+        assert c.delta is .Some(z) && z.bytes == 0
+        assert c.reviewable == b.reviewable
+    }
+}
+
+test "agregar una carpeta no cuenta como crecimiento" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        drain.fixture.cargo("$r\\dev\\vein", 100_000)?
+        drain.fixture.cargo("$r\\mas\\otro", 100_000)?
+        let g = drain.fixture.engine(r)?
+        g.add_root("$r\\mas", .Folder)?
+        assert g.view().results is .Some(s) && s.stale_scope
+        drain.fixture.measure(mut g, HOUR)?
+        let .Some(b) = g.view().results else { assert false; return }
+        assert b.delta is .None && b.no_delta == .Scope && !b.stale_scope && b.projects == 2
+        // Excluir también cambia el alcance y oculta la fila en el momento.
+        g.exclude_path("$r\\mas\\otro")?
+        assert g.view().results is .Some(e) && e.projects == 1 && e.stale_scope
+    }
+}
+
+test "cancelar conserva el resultado anterior" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        drain.fixture.cargo("$r\\dev\\vein", 100_000)?
+        let g = drain.fixture.engine(r)?
+        let id = drain.fixture.row(g, .CargoIncremental)
+        let cancel = std.sync.Atomic.new(1u32)
+        assert !g.scan(cancel, drain.fixture.now(), { p => drain.fixture.no_progress(p) })?
+        assert drain.fixture.row(g, .CargoIncremental) == id
+        assert g.store.state.scans.len() == 1
+    }
+}
+
+test "carpetas que no se aceptan" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        drain.fixture.dir("$r\\dev")?
+        drain.fixture.dir("$r\\sistema\\adentro")?
+        assert drain.fixture.command(["mklink", "/J", "$r\\enlace", "$r\\dev"])
+        let c = drain.fixture.config(r)
+        c.system.push("$r\\sistema")
+        let g = drain.engine.open(c)?
+        g.add_root("$r\\dev", .Folder)?
+        let bad: Vec<(str, drain.rules.RootKind)> = [
+            ("$r\\dev", .Folder), ("$r\\DEV", .Folder), ("$r\\enlace", .Folder), ("$r\\sistema\\adentro", .Folder)
+            ("$r\\datos", .Folder), ("$r\\no-existe", .Folder), ("$r\\dev", .Claude)
+        ]
+        for (path, kind) in bad {
+            let ok = try { g.add_root(path, kind)?; true } catch { drain.store.Problem { .. } => false }
+            assert !ok
+        }
+        assert g.view().roots.len() == 1
+    }
+}
+
+test "las sugerencias esperan que alguien las elija" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        drain.fixture.dir("$r\\casa\\Dev")?
+        drain.fixture.dir("$r\\casa\\.claude\\projects")?
+        drain.fixture.dir("$r\\casa\\.codex\\nada")?
+        drain.fixture.dir("$r\\casa\\.t3\\userdata\\providers\\claudeAgent_2\\claude\\projects")?
+        let c = drain.fixture.config(r)
+        c.home = "$r\\casa"
+        let g = drain.engine.open(c)?
+        g.look_around()
+        let found = g.view().suggestions
+        // `.codex` no tiene nada que lo identifique.
+        assert found.len() == 3 && g.view().roots.is_empty()
+        for s in found { assert !s.label.contains("claudeAgent") }
+        g.accept([found[1].id.clone(), found[2].id.clone()])?
+        assert g.view().roots.len() == 2 && g.view().suggestions.len() == 1
+        assert g.view().roots[1].alias == "Claude Code de T3 Code"
+    }
+}
+
+test "un archivo de datos dañado se recupera de la copia o se aparta" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        drain.fixture.cargo("$r\\dev\\vein", 100_000)?
+        let g = drain.fixture.engine(r)?
+        assert drain.fixture.move_all(mut g)?.done.len() == 1
+        std.sys.write_text("$r\\datos\\estado.json", "{ roto")?
+        let h = drain.engine.open(drain.fixture.config(r))?
+        assert h.view().notice.contains("copia anterior") && h.view().roots.len() == 1
+        std.sys.write_text("$r\\datos\\estado.json", "{ roto")?
+        std.sys.write_text("$r\\datos\\estado.json.bak", "tampoco")?
+        let k = drain.engine.open(drain.fixture.config(r))?
+        assert k.view().roots.is_empty() && k.view().notice.contains("aparte")
+        // La cuarentena no depende de ese archivo.
+        assert k.view().held.len() == 1
+        assert k.restore(k.view().held[0].id.clone(), false)? is .Done { .. }
+    }
+}
+
+test "avisos con umbral, base comparable y uno por día" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        drain.fixture.cargo("$r\\dev\\vein", 100_000)?
+        let g = drain.fixture.engine(r)?
+        let now = drain.fixture.now()
+        g.set_settings(drain.store.Settings { notices: true, threshold_gb: 0, daily: true })?
+        assert g.view().settings.threshold_gb == 1
+        assert g.growth_notice(now)? == ""
+        assert g.next_scan_in(now) is .Some(left) && left > 23 * HOUR && left <= DAY
+        // Se simula una base más chica: la prueba no necesita escribir un giga.
+        drain.fixture.measure(mut g, HOUR)?
+        g.store.state.scans[1].total = 0
+        g.store.state.scans[0].total = 2 * 1_073_741_824
+        assert g.growth_notice(now)?.starts_with("Creció 2,0 GB.")
+        assert g.growth_notice(now + HOUR)? == ""
+        assert g.growth_notice(now + DAY)? != ""
+        g.set_settings(drain.store.Settings { notices: true, daily: true, paused: true })?
+        assert g.growth_notice(now + 3 * DAY)? == "" && g.next_scan_in(now) is .None
+    }
+}
+
+test "la base diaria y semanal respetan el tiempo real" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        drain.fixture.cargo("$r\\dev\\vein", 100_000)?
+        let g = drain.fixture.engine(r)?
+        for h in [1i64, 25, 50, 200, 201] { drain.fixture.measure(mut g, h * HOUR)? }
+        // El último es el de la hora 201. La semana cuenta desde las 164 h, así que su base es la hora 25.
+        let cases: Vec<(drain.store.Compare, i64)> = [(.Previous, 1), (.Day, 151), (.Week, 176)]
+        for (mode, hours) in cases {
+            g.set_settings(drain.store.Settings { compare: mode })?
+            let .Some(v) = g.view().results else { assert false; return }
+            let .Some(d) = v.delta else { assert false; return }
+            assert d.until - d.since >= hours * HOUR - 60_000 && d.until - d.since <= hours * HOUR + 60_000
+        }
+        // A los 30 días lo viejo desaparece: quedan las horas 50, 200, 201 y la nueva.
+        drain.fixture.measure(mut g, 32 * DAY)?
+        assert g.store.state.scans.len() == 4
+    }
+}
+
+test "tamaños y tiempos legibles" {
+    assert drain.text.size(0) == "0 B" && drain.text.size(1023) == "1,0 KB"
+    assert drain.text.size(26_628_797_235) == "24,8 GB"
+    assert drain.text.size(512 * 1_048_576) == "512 MB"
+    assert drain.text.change(0 - 1_610_612_736) == "−1,5 GB" && drain.text.change(4096) == "+4,0 KB"
+    assert drain.text.count(1_234_567) == "1.234.567" && drain.text.count(12) == "12"
+    assert drain.text.ago(59_000) == "recién" && drain.text.ago(3 * DAY) == "hace 3 días"
+    assert drain.text.span(26 * HOUR) == "1 día"
+}
