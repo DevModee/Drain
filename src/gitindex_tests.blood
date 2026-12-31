@@ -1,0 +1,48 @@
+namespace drain.gitindex.tests
+
+/// Índice versión 2 con esos nombres, como lo escribe Git.
+pub fn sample(names: Vec<str>, extension: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("DIRC")
+    b.push_u32_be(2)
+    b.push_u32_be(names.len().to_u32())
+    for n in names {
+        let start = b.len()
+        for _ in 0..60 { b.push_byte(0) }
+        b.push_u16_be(n.len().to_u16())
+        b.push_str(n)
+        b.push_byte(0)
+        while (b.len() - start) % 8 != 0 { b.push_byte(0) }
+    }
+    if !extension.is_empty() {
+        b.push_str(extension)
+        b.push_u32_be(0)
+    }
+    for _ in 0..20 { b.push_byte(0) }
+    b.into_vec()
+}
+
+test "encuentra lo versionado sin importar mayúsculas" {
+    let data = sample(["README.md", "Target/debug/incremental/nota.txt", "src/main.rs"], "")
+    assert drain.gitindex.contains(data, "target/debug/incremental")?
+    assert drain.gitindex.contains(data, "src")?
+    assert !drain.gitindex.contains(data, "target/debug/incr")?
+    assert !drain.gitindex.contains(data, "build")?
+}
+
+test "un submódulo en esa ruta cuenta como versionado" {
+    assert drain.gitindex.contains(sample(["vendor/lib"], ""), "vendor/lib")?
+}
+
+test "ante un índice dividido o roto no asegura nada" {
+    for ext in ["link", "sdir"] {
+        let doubt = try { let _ = drain.gitindex.contains(sample(["a"], ext), "b")?; false } catch { drain.gitindex.Doubt { .. } => true }
+        assert doubt
+    }
+    let broken = sample(["a", "b"], "")
+    broken.truncate(70)
+    let doubt = try { let _ = drain.gitindex.contains(broken, "b")?; false } catch { drain.gitindex.Doubt { .. } => true }
+    assert doubt
+    let doubt2 = try { let _ = drain.gitindex.contains([1, 2, 3], "b")?; false } catch { drain.gitindex.Doubt { .. } => true }
+    assert doubt2
+}

@@ -1,0 +1,152 @@
+/// Lee la lista de rutas versionadas directo de `.git/index`.
+/// No ejecuta Git: un `git status` puede disparar `core.fsmonitor` o filtros del repositorio.
+namespace drain.gitindex
+
+const MAX_INDEX: u64 = 536_870_912
+
+/// No se pudo descartar que haya contenido versionado.
+pub struct Doubt { pub why: str }
+
+priv fn exists(path: str) -> bool needs { drain.os.Files } { !drain.os.gone(path) }
+
+/// ¿Hay algo versionado dentro de `dir`?
+pub fn tracked(dir: str) -> bool needs { drain.os.Files, std.sys.Fs } fails { Doubt } {
+    let at = drain.os.parent(dir)
+    while at is .Some(up) {
+        for other in [".hg", ".svn", ".jj"] {
+            if exists(drain.os.join(up, other)) { fail Doubt { why: "hay un repositorio $other que Drain no sabe leer" } }
+        }
+        if index_path(up)? is .Some(index) && exists(index) {
+            let size = file_size(index) catch { drain.os.Fail { code } => { fail Doubt { why: "no se pudo leer el índice de Git (error $code)" } } }
+            if size > MAX_INDEX { fail Doubt { why: "el índice de Git es demasiado grande" } }
+            let data = std.sys.Fs.read(index) catch { std.sys.IoError { .. } => { fail Doubt { why: "no se pudo leer el índice de Git" } } }
+            let from = if up.ends_with("\\") { up.len() } else { up.len() + 1 }
+            let rel = dir[from..].clone()
+            if contains(data, rel.replace("\\", "/"))? { return true }
+        }
+        at = drain.os.parent(up)
+    }
+    false
+}
+
+priv fn file_size(path: str) -> u64 needs { drain.os.Files } fails { drain.os.Fail } {
+    let h = drain.os.open(path, .Look)?
+    defer drain.os.close(h)
+    drain.os.info(h)?.size
+}
+
+priv fn index_path(dir: str) -> Option<str> needs { drain.os.Files, std.sys.Fs } fails { Doubt } {
+    let dot = drain.os.join(dir, ".git")
+    let h = drain.os.open(dot, .Look) catch {
+        drain.os.Fail { code } if code == 2 || code == 3 => { return .None }
+        drain.os.Fail { .. } => { fail Doubt { why: "no se pudo mirar .git" } }
+    }
+    defer drain.os.close(h)
+    let info = drain.os.info(h) catch { drain.os.Fail { .. } => { fail Doubt { why: "no se pudo mirar .git" } } }
+    if info.is_dir() { return .Some("$dot\\index") }
+    if gitdir(dir) is .Some(target) { return .Some("$target\\index") }
+    fail Doubt { why: "el archivo .git no se entiende" }
+}
+
+/// Destino de un archivo `.git` como el de los worktrees y submódulos.
+pub fn gitdir(dir: str) -> Option<str> needs { drain.os.Files, std.sys.Fs } {
+    let file = drain.os.join(dir, ".git")
+    if (file_size(file) catch { drain.os.Fail { .. } => 1_000_000 }) > 4096 { return .None }
+    let text = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return .None } }
+    if !text.starts_with("gitdir:") { return .None }
+    let target = text[7..].trim().replace("/", "\\")
+    if target.is_empty() { return .None }
+    let absolute = target.starts_with("\\\\") || (target.len() > 2 && target.byte(1) == ':')
+    .Some(if absolute { target } else { resolve_dots(drain.os.join(dir, target)) })
+}
+
+/// Resuelve `..` y `.` en el texto: con el prefijo literal Windows ya no lo hace.
+priv fn resolve_dots(path: str) -> str {
+    let out: Vec<str> = []
+    for part in path.split("\\") {
+        if part == ".." { if out.len() > 1 { let _ = std.Vec.pop(mut out) ?? "" } }
+        else if part != "." { out.push(part.clone()) }
+    }
+    std.text.join(out, "\\")
+}
+
+@derive(Copy)
+struct Bad {}
+
+priv fn u32_at(data: [u8], at: u64) -> u64 fails { Bad } {
+    if at + 4 > data.len() { fail Bad {} }
+    std.bytes.load_u32_be(data, at).to_u64()
+}
+
+pub fn contains(data: [u8], dir: str) -> bool fails { Doubt } {
+    let unknown = "índice de Git con un formato que Drain no reconoce"
+    // SHA-1 primero, SHA-256 después: el que consume el archivo exacto es el correcto.
+    let got = scan(data, dir, 20) catch { Bad { .. } => scan(data, dir, 32) catch { Bad { .. } => { fail Doubt { why: unknown } } } }
+    match got {
+        .Yes => true
+        .No => false
+        .Split => { fail Doubt { why: "índice de Git dividido o disperso, no se puede descartar contenido versionado" } }
+    }
+}
+
+@derive(Copy, Eq)
+enum Found { Yes, No, Split }
+
+priv fn scan(data: [u8], dir: str, hash: u64) -> Found fails { Bad } {
+    if data.len() < 12 + hash || !std.bytes.eq(data[0..4], "DIRC") { fail Bad {} }
+    let version = u32_at(data, 4)?
+    if version < 2 || version > 4 { fail Bad {} }
+    let count = u32_at(data, 8)?
+    let prefix = "${std.text.lower(dir)}/"
+    let found = false
+    let name: Vec<u8> = []
+    let at: u64 = 12
+    for _ in 0..count {
+        let start = at
+        at += 40 + hash
+        if at + 2 > data.len() { fail Bad {} }
+        at += if (data[at] & 0x40) != 0 { 4 } else { 2 }
+        if version == 4 {
+            let strip = varint(data, mut at)?
+            if strip > name.len() { fail Bad {} }
+            name.truncate(name.len() - strip)
+        } else { name.clear() }
+        while true {
+            if at >= data.len() { fail Bad {} }
+            let c = data[at]
+            at += 1
+            if c == 0 { break }
+            name.push(c)
+        }
+        // Relleno con ceros hasta múltiplo de 8, contando el terminador.
+        if version != 4 { at = start + (at - start + 7) / 8 * 8 }
+        if !found {
+            let low = std.text.lower(std.text.from_utf8_lossy(name))
+            if low.starts_with(prefix) || "$low/" == prefix { found = true }
+        }
+    }
+    if data.len() < hash { fail Bad {} }
+    let end = data.len() - hash
+    while at < end {
+        if at + 8 > end { fail Bad {} }
+        let sign = data[at..at + 4]
+        if std.bytes.eq(sign, "link") || std.bytes.eq(sign, "sdir") { return .Split }
+        at += 8 + u32_at(data, at + 4)?
+    }
+    if at != end { fail Bad {} }
+    if found { .Yes } else { .No }
+}
+
+priv fn varint(data: [u8], mut at: u64) -> u64 fails { Bad } {
+    if at >= data.len() { fail Bad {} }
+    let byte = data[at].to_u64()
+    at += 1
+    let value = byte & 127
+    while (byte & 128) != 0 {
+        if at >= data.len() || value > 1_000_000 { fail Bad {} }
+        byte = data[at].to_u64()
+        at += 1
+        value = ((value + 1) << 7) | (byte & 127)
+    }
+    value
+}
