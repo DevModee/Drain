@@ -1,4 +1,4 @@
-/// Lo que Drain le pide a Windows para vivir en la bandeja. El puente está en `native/drain_shell.c`.
+/// What Drain asks of Windows to live in the tray. The bridge is in `native/drain_shell.c`.
 namespace drain.shell
 
 pub shareable extern service Win {
@@ -33,7 +33,7 @@ pub const SCREEN: u32 = 128
 @derive(Copy, Eq, Show)
 pub enum Opened { First, AlreadyRunning, Failed }
 
-/// `key` separa instancias que usan carpetas de datos distintas.
+/// `key` separates instances that use different data folders.
 pub fn open(key: str) -> Opened needs { Win } {
     let code = Win.open(key)
     if code == 0 { .First } else if code == 1 { .AlreadyRunning } else { .Failed }
@@ -47,7 +47,7 @@ pub fn notice(title: str, body: str) needs { Win } { Win.notice(title, body) }
 pub fn reduced_motion() -> bool needs { Win } { Win.reduced() == 1 }
 pub fn dress() -> bool needs { Win } { Win.dress() == 1 }
 pub fn since_click_us() -> i64 needs { Win } { Win.since_click() }
-/// Todos los núcleos para abrir la ventana, dos para el resto.
+/// All cores to open the window, two for the rest.
 pub fn all_cores() needs { Win } { Win.cores(0) }
 pub fn few_cores() needs { Win } { Win.cores(1) }
 pub fn trim() needs { Win } { Win.trim() }
@@ -55,14 +55,14 @@ pub fn menu(items: str) -> i32 needs { Win } { Win.menu(items) }
 pub fn autostart() -> bool needs { Win } { Win.autostart(0) == 1 }
 pub fn set_autostart(on: bool) -> bool needs { Win } { Win.autostart(if on { 1 } else { 2 }) >= 0 }
 
-/// Pone el isotipo claro sobre barras oscuras y al revés.
+/// Uses the light mark on dark taskbars and the other way around.
 pub fn icon(tip: str) -> bool needs { Win } {
     let size = Win.icon_size()
     let ink: u32 = if Win.light() == 1 { 0x1B1A1C } else { 0xFFFFFF }
     Win.icon(drain.mark.rgba(size.to_u64(), ink), size, tip) == 1
 }
 
-/// Datos de Windows para ubicar el panel, en píxeles.
+/// Windows data to place the panel, in pixels.
 @derive(Copy, Eq, Show)
 pub struct Anchor {
     pub found: bool
@@ -87,8 +87,8 @@ pub fn anchor() -> Anchor needs { Win } {
 
 pub const MARGIN: f32 = 10.0
 
-/// Esquina superior izquierda del panel y su alto, en puntos lógicos del monitor de la bandeja.
-/// Queda pegado al icono y siempre entero adentro del área de trabajo.
+/// Top left corner of the panel and its height, in logical points of the monitor of the tray.
+/// It sits next to the icon and always whole inside the work area.
 pub fn place(a: Anchor, w: f32, h: f32) -> (f32, f32, f32) {
     let s = if a.scale > 0.0 { a.scale } else { 1.0 }
     let (l, t, r, b) = (a.work.left.to_f32() / s, a.work.top.to_f32() / s, a.work.right.to_f32() / s, a.work.bottom.to_f32() / s)
@@ -101,7 +101,7 @@ pub fn place(a: Anchor, w: f32, h: f32) -> (f32, f32, f32) {
     if a.found {
         let (cx, cy) = ((a.icon.left + a.icon.right).to_f32() / 2.0 / s, (a.icon.top + a.icon.bottom).to_f32() / 2.0 / s)
         x = cx - w / 2.0
-        // Barra arriba o a los costados: el panel sigue al icono.
+        // Bar at the top or on the sides: the panel follows the icon.
         if cy < t { y = min_y } else if cy < b { y = cy - height / 2.0 }
     }
     (fit(x, min_x, max_x), fit(y, min_y, max_y), height)

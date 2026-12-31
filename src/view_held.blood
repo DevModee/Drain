@@ -1,21 +1,22 @@
-/// Cuarentena: qué hay, cuánto ocupa y cómo volver atrás.
+/// Quarantine: what is there, how much it takes and how to go back.
 namespace drain.view_held
 
 pub fn held(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
-    drain.view.header(mut v, "Cuarentena", "")
+    let l = s.lang()
+    drain.view.header(l, mut v, l.t("Quarantine", "Cuarentena"), "")
     drain.view.messages(s, mut v)
-    if !s.done.is_empty() { drain.look.gap(mut v, "gd", 9.0); drain.view.strip(mut v, "done", s.done, drain.look.LAVENDER, .None) }
+    if !s.done.is_empty() { drain.look.gap(mut v, "gd", 9.0); drain.view.strip(l, mut v, "done", s.done, drain.look.LAVENDER, .None) }
     drain.look.gap(mut v, "g0", 11.0)
     v.row("sum", ui.Box { gap: 10.0 }) { mut v =>
-        total(mut v, "a", "Ocupa en el disco", drain.text.size(s.view.held_bytes))
-        total(mut v, "b", "Espacio liberado", drain.text.size(s.view.freed))
+        total(mut v, "a", l.t("Still on disk", "Ocupa en el disco"), drain.text.size(l, s.view.held_bytes))
+        total(mut v, "b", l.t("Freed so far", "Espacio liberado"), drain.text.size(l, s.view.freed))
     }
     drain.look.gap(mut v, "g1", 11.0)
     drain.look.rule(mut v, "l1")
     if s.view.held.is_empty() {
         v.col("none", ui.Box { h: .Fill, justify: .Center, gap: 6.0 }) { mut v =>
-            drain.look.text(mut v, "a", "No hay nada guardado", 14.0, drain.look.SEMI, drain.look.TEXT)
-            drain.look.para(mut v, "b", "Lo que muevas desde la lista de archivos aparece acá. Podés devolverlo a su lugar cuando quieras.", 12.0, drain.look.SOFT)
+            drain.look.text(mut v, "a", l.t("Nothing in here", "No hay nada guardado"), 14.0, drain.look.SEMI, drain.look.TEXT)
+            drain.look.para(mut v, "b", l.t("What you clean comes here first. You can put it back whenever you want.", "Lo que limpies pasa primero por acá. Podés devolverlo a su lugar cuando quieras."), 12.0, drain.look.SOFT)
         }
         return
     }
@@ -23,7 +24,8 @@ pub fn held(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
     drain.look.rule(mut v, "l2")
     drain.look.gap(mut v, "g2", 10.0)
     let on = !s.held.is_empty() && s.busy == .No && !s.scanning
-    let label = if s.busy == .Planning { "Comprobando" } else if s.held.is_empty() { "Marcá lo que quieras vaciar" } else { "Vaciar ${drain.text.size(s.held_bytes())}" }
+    if s.view.held.len() > 1 { drain.look.link(mut v, "all", if s.held.is_empty() { l.t("Select all", "Marcar todo") } else { l.t("Select or clear all", "Marcar o desmarcar todo") }, drain.look.SOFT, .PickAllHeld); drain.look.gap(mut v, "g3", 6.0) }
+    let label = if s.busy == .Planning { l.t("Checking", "Comprobando") } else if s.held.is_empty() { l.t("Select what you want to delete", "Marcá lo que quieras borrar") } else { "${l.t("Delete", "Borrar")} ${drain.text.size(l, s.held_bytes())}" }
     drain.look.button(mut v, "purge", label, if on { .Plain } else { .Off }, 0.0, .PlanPurge)
 }
 
@@ -35,6 +37,8 @@ priv fn total(mut v: ui.View<drain.app.Msg>, key: str, name: str, value: str) {
 }
 
 priv fn item(s: drain.app.State, h: drain.store.Held, mut v: ui.View<drain.app.Msg>) {
+    let l = s.lang()
+    let f = h.kind.facts()
     let picked = drain.app.has(s.held, h.id)
     let whole = h.state == .Quarantined
     v.col("h-${h.id}", ui.Box { gap: 2.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
@@ -44,23 +48,29 @@ priv fn item(s: drain.app.State, h: drain.store.Held, mut v: ui.View<drain.app.M
                 v.col("pick", ui.Box { w: drain.look.fixed(32.0), h: drain.look.fixed(40.0), align: .Center, justify: .Center, style: st }) { mut v => drain.look.check(mut v, "c", picked, 0xE8434F) }
                 v.on_click(.PickHeld(h.id.clone()))
                 v.describe_switch(picked)
-                v.describe_label("Elegir ${h.project} ${h.short} para vaciar")
+                v.describe_label("${l.t("Select to delete", "Elegir para borrar")} ${h.project} ${h.short}")
             } else { v.spacer("pick", drain.look.fixed(32.0), drain.look.fixed(1.0)) }
-            v.col("t", ui.Box { gap: 1.0, pad: ui.Insets { left: 4.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
-                let a = drain.look.middle(mut v, if h.project.is_empty() { h.short.clone() } else { "${h.project} · ${h.short}" }, 13.0, drain.look.MEDIUM, 250.0)
-                drain.look.text(mut v, "a", a, 13.0, drain.look.MEDIUM, drain.look.TEXT)
-                drain.look.text(mut v, "b", "${drain.text.size(h.print.allocated)} · ${drain.text.ago(s.now - h.created)}", 11.5, drain.look.REGULAR, drain.look.DIM)
+            v.spacer("s", drain.look.fixed(4.0), drain.look.fixed(1.0))
+            drain.look.chip(mut v, "k", s.logo(h.tool).big, h.tool, f.category)
+            v.col("t", ui.Box { gap: 1.0, pad: ui.Insets { left: 9.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+                let a = drain.look.middle(mut v, if h.project.is_empty() { h.tool.clone() } else { h.project.clone() }, 13.0, drain.look.MEDIUM, 145.0)
+                v.row("n", ui.Box { align: .Baseline, gap: 7.0 }) { mut v =>
+                    drain.look.text(mut v, "a", a, 13.0, drain.look.MEDIUM, drain.look.TEXT)
+                    drain.look.text(mut v, "w", drain.text.ago(l, s.now - h.created), 11.5, drain.look.REGULAR, drain.look.DIM)
+                }
+                let b = drain.look.middle(mut v, "${drain.text.size(l, h.print.allocated)} · ${l.say(f.title.to_owned())}", 11.5, drain.look.REGULAR, 218.0)
+                drain.look.text(mut v, "b", b, 11.5, drain.look.REGULAR, drain.look.DIM)
             }
-            if whole && s.conflict != h.id { drain.look.link(mut v, "back", if s.busy == .Restoring { "Esperá" } else { "Restaurar" }, drain.look.TEXT, .Restore { id: h.id.clone(), aside: false }) }
+            if whole && s.conflict != h.id { drain.look.link(mut v, "back", if s.busy == .Restoring { l.t("Wait", "Esperá") } else { l.t("Restore", "Restaurar") }, drain.look.TEXT, .Restore { id: h.id.clone(), aside: false }) }
         }
-        v.col("more", ui.Box { gap: 6.0, pad: ui.Insets { left: 36.0, top: 0.0, right: 6.0, bottom: 2.0 } }) { mut v =>
+        v.col("more", ui.Box { gap: 6.0, pad: ui.Insets { left: 77.0, top: 0.0, right: 6.0, bottom: 2.0 } }) { mut v =>
             drain.look.para(mut v, "p", h.original, 11.5, drain.look.DIM)
-            if !h.note.is_empty() { drain.look.para(mut v, "n", h.note, 11.5, drain.look.AMBER) }
+            if !h.note.is_empty() { drain.look.para(mut v, "n", l.say(h.note), 11.5, drain.look.AMBER) }
             if s.conflict == h.id {
-                drain.look.para(mut v, "c", "Ya hay una carpeta nueva en ese lugar. No se tocó ninguna de las dos.", 12.0, drain.look.AMBER)
+                drain.look.para(mut v, "c", l.t("There is a new folder in that place. Neither one was touched.", "Ya hay una carpeta nueva en ese lugar. No se tocó ninguna de las dos."), 12.0, drain.look.AMBER)
                 v.row("act", ui.Box { gap: 4.0 }) { mut v =>
-                    drain.look.link(mut v, "aside", "Restaurar al lado", drain.look.TEXT, .Restore { id: h.id.clone(), aside: true })
-                    drain.look.link(mut v, "keep", "Dejar en cuarentena", drain.look.SOFT, .KeepBoth)
+                    drain.look.link(mut v, "aside", l.t("Restore next to it", "Restaurar al lado"), drain.look.TEXT, .Restore { id: h.id.clone(), aside: true })
+                    drain.look.link(mut v, "keep", l.t("Leave it here", "Dejar en cuarentena"), drain.look.SOFT, .KeepBoth)
                 }
             }
         }

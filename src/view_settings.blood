@@ -1,42 +1,5 @@
-/// Primer uso, ajustes y acerca de.
+/// Settings and about.
 namespace drain.view_settings
-
-pub fn welcome(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
-    drain.look.gap(mut v, "g0", 18.0)
-    drain.look.text(mut v, "t", "Elegir carpetas", 18.0, drain.look.SEMI, drain.look.TEXT)
-    v.describe_heading()
-    drain.look.gap(mut v, "g1", 5.0)
-    drain.look.para(mut v, "p", "Drain mide compilaciones, agentes y dependencias en las carpetas que elijas. Mira nombres, tamaños, fechas y el índice de Git. No lee el contenido de tus archivos.", 12.5, drain.look.SOFT)
-    drain.look.gap(mut v, "g2", 11.0)
-    drain.look.rule(mut v, "l1")
-    v.scroll("list", ui.Box { h: .Fill, gap: 1.0, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
-        if s.view.suggestions.is_empty() {
-            drain.look.para(mut v, "none", "No encontré carpetas de trabajo en los lugares habituales. Agregá la que uses.", 12.0, drain.look.DIM)
-        }
-        for x in s.view.suggestions { suggestion(s, x, mut v) }
-    }
-    drain.look.gap(mut v, "g3", 8.0)
-    v.row("act", ui.Box { gap: 9.0 }) { mut v =>
-        drain.look.button(mut v, "add", "Otra carpeta", .Plain, 122.0, .AddRoot(.Folder))
-        drain.look.button(mut v, "ok", if s.chosen.is_empty() { "Marcá las que quieras" } else { "Usar ${drain.text.plural(s.chosen.len(), "carpeta", "carpetas")}" }, if s.chosen.is_empty() { .Off } else { .Primary }, 0.0, .Accept)
-    }
-}
-
-priv fn suggestion(s: drain.app.State, x: drain.engine.Suggestion, mut v: ui.View<drain.app.Msg>) {
-    let on = drain.app.has(s.chosen, x.id)
-    let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), ..drain.look.press(v.scope_id().child(x.id), 9.0) })
-    v.row(x.id, ui.Box { h: drain.look.fixed(46.0), align: .Center, gap: 11.0, style: st }) { mut v =>
-        drain.look.check(mut v, "c", on, drain.look.HOT)
-        v.col("t", ui.Box { gap: 1.0 }) { mut v =>
-            drain.look.text(mut v, "a", x.label, 13.0, drain.look.MEDIUM, drain.look.TEXT)
-            let path = drain.look.middle(mut v, x.path, 11.5, drain.look.REGULAR, 300.0)
-            drain.look.text(mut v, "b", path, 11.5, drain.look.REGULAR, drain.look.DIM)
-        }
-    }
-    v.on_click(.Suggestion(x.id.clone()))
-    v.describe_switch(on)
-    v.describe_label("${x.label}, ${x.path}")
-}
 
 priv fn section(mut v: ui.View<drain.app.Msg>, key: str, title: str) {
     drain.look.gap(mut v, "$key-a", if key == "s0" { 10.0 } else { 14.0 })
@@ -44,106 +7,111 @@ priv fn section(mut v: ui.View<drain.app.Msg>, key: str, title: str) {
     drain.look.gap(mut v, "$key-b", 3.0)
 }
 
-priv fn entry(mut v: ui.View<drain.app.Msg>, title: str, path: str, move remove: drain.app.Msg, move edit: Option<drain.app.Msg>) {
+priv fn entry(l: drain.lang.Lang, mut v: ui.View<drain.app.Msg>, title: str, path: str, move remove: drain.app.Msg, move edit: Option<drain.app.Msg>) {
     v.row("e", ui.Box { align: .Center, pad: ui.Insets { left: 6.0, top: 4.0, right: 0.0, bottom: 4.0 } }) { mut v =>
         v.col("t", ui.Box { gap: 1.0 }) { mut v =>
             if !title.is_empty() { drain.look.text(mut v, "a", title, 12.5, drain.look.MEDIUM, drain.look.TEXT) }
             let cut = drain.look.middle(mut v, path, 11.5, drain.look.REGULAR, if edit is .Some(_) { 232.0 } else { 310.0 })
             drain.look.text(mut v, "b", cut, 11.5, drain.look.REGULAR, drain.look.DIM)
         }
-        if edit is .Some(m) { drain.look.link(mut v, "edit", "Nombre", drain.look.SOFT, m.clone()) }
-        drain.look.icon_button(mut v, "x", .Close, "Quitar $path", drain.look.DIM, move remove)
+        if edit is .Some(m) { drain.look.link(mut v, "edit", l.t("Name", "Nombre"), drain.look.SOFT, m.clone()) }
+        drain.look.icon_button(mut v, "x", .Close, l.t("Remove $path", "Quitar $path"), drain.look.DIM, move remove)
     }
 }
 
 pub fn settings(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
-    drain.view.header(mut v, "Ajustes", "")
+    let l = s.lang()
+    drain.view.header(l, mut v, l.t("Settings", "Ajustes"), "")
     drain.view.messages(s, mut v)
     drain.look.gap(mut v, "g0", 6.0)
     drain.look.rule(mut v, "l1")
     let set = s.view.settings
     v.scroll("all", ui.Box { h: .Fill }) { mut v =>
         if s.view.results is .Some(r) && !r.scan.errors.is_empty() {
-            section(mut v, "s0", "No se pudieron leer")
+            section(mut v, "s0", l.t("Could not be read", "No se pudieron leer"))
             for i in 0..r.scan.errors.len() {
                 let e = r.scan.errors[i]
                 v.col("err-$i", ui.Box { gap: 1.0, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
-                    drain.look.text(mut v, "a", e.message, 12.5, drain.look.MEDIUM, drain.look.AMBER)
+                    drain.look.text(mut v, "a", l.say(e.message), 12.5, drain.look.MEDIUM, drain.look.AMBER)
                     let cut = drain.look.middle(mut v, e.path, 11.5, drain.look.REGULAR, 340.0)
                     drain.look.text(mut v, "b", cut, 11.5, drain.look.REGULAR, drain.look.DIM)
                 }
             }
             let more = r.scan.error_count - r.scan.errors.len()
-            if more > 0 { v.row("err-more", ui.Box { pad: ui.Insets.xy(6.0, 4.0) }) { mut v => drain.look.text(mut v, "a", "Y ${drain.text.count(more)} más.", 11.5, drain.look.REGULAR, drain.look.DIM) } }
+            if more > 0 { v.row("err-more", ui.Box { pad: ui.Insets.xy(6.0, 4.0) }) { mut v => drain.look.text(mut v, "a", l.t("And ${drain.text.count(l, more)} more.", "Y ${drain.text.count(l, more)} más."), 11.5, drain.look.REGULAR, drain.look.DIM) } }
         }
-        section(mut v, "s1", "Carpetas")
+        section(mut v, "s6", l.t("Language", "Idioma"))
+        v.row("lang", ui.Box { gap: 6.0, pad: ui.Insets.xy(4.0, 3.0) }) { mut v =>
+            base(mut v, "en", l.t("Language", "Idioma"), "English", l == .English, .Language(.English))
+            base(mut v, "es", l.t("Language", "Idioma"), "Español", l == .Spanish, .Language(.Spanish))
+        }
+        section(mut v, "s1", l.t("Where it looks", "Dónde busca"))
+        v.row("auto-note", ui.Box { pad: ui.Insets.xy(6.0, 2.0) }) { mut v => drain.look.para(mut v, "t", l.t("Drain finds these folders by itself. The ones you remove stay out.", "Drain encuentra estas carpetas solo. Las que quites no vuelven a aparecer."), 11.5, drain.look.DIM) }
         for r in s.view.roots {
             v.col("root-${r.id}", ui.Box {}) { mut v =>
-                entry(mut v, if r.alias.is_empty() { r.kind.label().to_owned() } else { r.alias.clone() }, r.path, .RemoveRoot(r.id), .Some(.EditAlias { id: r.id, now: r.alias.clone() }))
+                entry(l, mut v, if r.alias.is_empty() { l.say(r.kind.label().to_owned()) } else { l.say(r.alias) }, r.path, .RemoveRoot(r.id), .Some(.EditAlias { id: r.id, now: r.alias.clone() }))
                 if s.alias_of == r.id {
                     v.row("al", ui.Box { gap: 8.0, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
                         let st = v.style(ui.Style { radius: 9.0, bg: .Some(drain.look.wash(0xFFFFFF, 0.06)), border_w: 1.0, border: .Some(drain.look.wash(0xFFFFFF, 0.25)), pad: ui.Insets.xy(10.0, 6.0), color: .Some(drain.look.rgb(drain.look.TEXT)) })
-                        v.field("name", "Nombre local", s.alias, ui.FieldSpec { h: drain.look.fixed(34.0), font: .Some(drain.look.font(12.5, drain.look.REGULAR)), style: st }, { move t => .Alias(t) })
-                        drain.look.link(mut v, "ok", "Guardar", drain.look.TEXT, .SaveAlias)
+                        v.field("name", l.t("Local name", "Nombre local"), s.alias, ui.FieldSpec { h: drain.look.fixed(34.0), font: .Some(drain.look.font(12.5, drain.look.REGULAR)), style: st }, { move t => .Alias(t) })
+                        drain.look.link(mut v, "ok", l.t("Save", "Guardar"), drain.look.TEXT, .SaveAlias)
                     }
                 }
             }
         }
         v.row("add", ui.Box { gap: 2.0 }) { mut v =>
-            drain.look.link(mut v, "a", "Agregar carpeta", drain.look.TEXT, .AddRoot(.Folder))
-            drain.look.link(mut v, "b", "Perfil de Claude", drain.look.SOFT, .AddRoot(.Claude))
-            drain.look.link(mut v, "c", "Perfil de Codex", drain.look.SOFT, .AddRoot(.Codex))
+            drain.look.link(mut v, "a", l.t("Add folder", "Agregar carpeta"), drain.look.TEXT, .AddRoot(.Folder))
+            drain.look.link(mut v, "b", l.t("Claude profile", "Perfil de Claude"), drain.look.SOFT, .AddRoot(.Claude))
+            drain.look.link(mut v, "c", l.t("Codex profile", "Perfil de Codex"), drain.look.SOFT, .AddRoot(.Codex))
         }
-        if !s.view.suggestions.is_empty() {
-            section(mut v, "s2", "Encontradas en este equipo")
-            for x in s.view.suggestions { suggestion(s, x, mut v) }
-            if !s.chosen.is_empty() { drain.look.link(mut v, "use", "Agregar ${drain.text.plural(s.chosen.len(), "marcada", "marcadas")}", drain.look.HOT, .Accept) }
-        }
-        section(mut v, "s3", "Excluidas")
-        for x in s.view.exclusions { v.col("ex-${x.id}", ui.Box {}) { mut v => entry(mut v, "", x.path, .RemoveExclusion(x.id), .None) } }
-        drain.look.link(mut v, "addx", "Excluir una carpeta", drain.look.TEXT, .AddExclusion)
-        section(mut v, "s4", "Comparar con")
+        section(mut v, "s3", l.t("Hidden", "Ocultas"))
+        for x in s.view.exclusions { v.col("ex-${x.id}", ui.Box {}) { mut v => entry(l, mut v, "", x.path, .RemoveExclusion(x.id), .None) } }
+        drain.look.link(mut v, "addx", l.t("Hide a folder", "Ocultar una carpeta"), drain.look.TEXT, .AddExclusion)
+        section(mut v, "s4", l.t("Compare with", "Comparar con"))
         v.row("cmp", ui.Box { gap: 6.0, pad: ui.Insets.xy(4.0, 3.0) }) { mut v =>
-            base(mut v, "a", "El anterior", set.compare == .Previous, .Compare(.Previous))
-            base(mut v, "b", "Hace un día", set.compare == .Day, .Compare(.Day))
-            base(mut v, "c", "Hace una semana", set.compare == .Week, .Compare(.Week))
+            base(mut v, "a", l.t("Compare with", "Comparar con"), l.t("The previous one", "El anterior"), set.compare == .Previous, .Compare(.Previous))
+            base(mut v, "b", l.t("Compare with", "Comparar con"), l.t("A day ago", "Hace un día"), set.compare == .Day, .Compare(.Day))
+            base(mut v, "c", l.t("Compare with", "Comparar con"), l.t("A week ago", "Hace una semana"), set.compare == .Week, .Compare(.Week))
         }
-        section(mut v, "s5", "Automático")
-        drain.look.toggle(mut v, "daily", "Analizar una vez por día", "Mientras Drain esté abierto en la bandeja.", set.daily, .Daily)
-        if set.daily { drain.look.toggle(mut v, "pause", "Pausar", "", set.paused, .Paused) }
-        drain.look.toggle(mut v, "note", "Avisar si crece mucho", "Como máximo un aviso por día.", set.notices, .Notices)
+        section(mut v, "s5", l.t("Automatic", "Automático"))
+        drain.look.toggle(mut v, "daily", l.t("Scan once a day", "Medir una vez por día"), l.t("While Drain is running in the tray.", "Mientras Drain esté abierto en la bandeja."), set.daily, .Daily)
+        if set.daily { drain.look.toggle(mut v, "pause", l.t("Pause", "Pausar"), "", set.paused, .Paused) }
+        drain.look.toggle(mut v, "note", l.t("Tell me when it grows a lot", "Avisar si crece mucho"), l.t("One notification a day at most.", "Como máximo un aviso por día."), set.notices, .Notices)
         if set.notices {
             v.row("th", ui.Box { align: .Center, gap: 4.0, pad: ui.Insets { left: 6.0, top: 2.0, right: 4.0, bottom: 4.0 } }) { mut v =>
-                drain.look.text(mut v, "t", "Desde ${set.threshold_gb} GB más que la medición anterior", 12.0, drain.look.REGULAR, drain.look.SOFT)
+                drain.look.text(mut v, "t", l.t("From ${set.threshold_gb} GB over the previous scan", "Desde ${set.threshold_gb} GB más que la medición anterior"), 12.0, drain.look.REGULAR, drain.look.SOFT)
                 v.space()
-                drain.look.icon_button(mut v, "less", .Minus, "Bajar el umbral", drain.look.SOFT, .Threshold(false))
-                drain.look.icon_button(mut v, "plus", .Plus, "Subir el umbral", drain.look.SOFT, .Threshold(true))
+                drain.look.icon_button(mut v, "less", .Minus, l.t("Lower the threshold", "Bajar el umbral"), drain.look.SOFT, .Threshold(false))
+                drain.look.icon_button(mut v, "plus", .Plus, l.t("Raise the threshold", "Subir el umbral"), drain.look.SOFT, .Threshold(true))
             }
         }
-        drain.look.toggle(mut v, "auto", "Abrir Drain al iniciar Windows", "", s.autostart, .Autostart)
+        drain.look.toggle(mut v, "auto", l.t("Open Drain when Windows starts", "Abrir Drain al iniciar Windows"), "", s.autostart, .Autostart)
         drain.look.gap(mut v, "ge", 10.0)
-        drain.look.link(mut v, "about", "Acerca de Drain", drain.look.SOFT, .Go(.About))
+        drain.look.link(mut v, "about", l.t("About Drain", "Acerca de Drain"), drain.look.SOFT, .Go(.About))
         drain.look.gap(mut v, "gf", 8.0)
     }
 }
 
-priv fn base(mut v: ui.View<drain.app.Msg>, key: str, label: str, on: bool, move msg: drain.app.Msg) {
+priv fn base(mut v: ui.View<drain.app.Msg>, key: str, of: str, label: str, on: bool, move msg: drain.app.Msg) {
     let look = drain.look.press(v.scope_id().child(key), 8.0, .Some(drain.look.wash(0xFFFFFF, if on { 0.16 } else { 0.05 })))
     let st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), ..look })
     v.row(key, ui.Box { w: .Hug, h: drain.look.fixed(30.0), align: .Center, style: st }) { mut v => drain.look.text(mut v, "t", label, 12.0, drain.look.MEDIUM, if on { drain.look.TEXT } else { drain.look.DIM }) }
     v.on_click(move msg)
     v.describe_radio(on)
-    v.describe_label("Comparar con: $label")
+    v.describe_label("$of: $label")
 }
 
-pub fn about(mut v: ui.View<drain.app.Msg>) {
-    drain.view.header(mut v, "Acerca de", "")
+pub fn about(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
+    let l = s.lang()
+    drain.view.header(l, mut v, l.t("About", "Acerca de"), "")
     v.col("mid", ui.Box { h: .Fill, justify: .Center, gap: 10.0 }) { mut v =>
         drain.look.mark(mut v, "big", 54.0)
         drain.look.text(mut v, "a", "Drain ${drain.app.VERSION}", 20.0, drain.look.SEMI, drain.look.TEXT)
         drain.look.text(mut v, "b", "by Blood", 13.0, drain.look.REGULAR, drain.look.DIM)
         drain.look.gap(mut v, "g", 6.0)
-        drain.look.para(mut v, "c", "Escrito en Blood. Funciona sin conexión y no envía datos.", 12.5, drain.look.SOFT)
-        drain.look.para(mut v, "d", "Guarda la lista de carpetas, los tamaños de los últimos 30 días y el registro de la cuarentena en AppData\\Local\\Drain. No guarda el contenido de tus archivos ni de tus conversaciones.", 12.5, drain.look.SOFT)
+        drain.look.link(mut v, "star", l.t("Star it on GitHub", "Dejar una estrella en GitHub"), drain.look.TEXT, .Star)
+        drain.look.para(mut v, "c", l.t("Written in Blood. Works offline and sends no data.", "Escrito en Blood. Funciona sin conexión y no envía datos."), 12.5, drain.look.SOFT)
+        drain.look.para(mut v, "d", l.t("It keeps the list of folders, the sizes of the last 30 days and the quarantine records in AppData\\Local\\Drain. It never stores what is inside your files or conversations.", "Guarda la lista de carpetas, los tamaños de los últimos 30 días y el registro de la cuarentena en AppData\\Local\\Drain. No guarda el contenido de tus archivos ni de tus conversaciones."), 12.5, drain.look.SOFT)
+        drain.look.para(mut v, "e", l.t("Logos belong to their owners and only name each tool.", "Los logos son de sus dueños y solo identifican cada herramienta."), 11.5, drain.look.DIM)
     }
 }

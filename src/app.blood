@@ -1,14 +1,12 @@
-/// Estado de la ventana y qué pasa con cada acción. No toca el disco ni Windows: deja pedidos en `todo`.
+/// State of the window and what each action does. It never touches the disk or Windows: it leaves requests in `todo`.
 namespace drain.app
 
 @derive(Copy, Eq, Show)
-pub enum Screen { Home, List, Review, Report, Held, Settings, About }
+pub enum Screen { Home, Review, Report, Held, Settings, About }
 
+/// What the home list shows.
 @derive(Copy, Eq, Show)
-pub enum Sort { Size, Growth }
-
-@derive(Copy, Eq, Show)
-pub enum Menu { None, Project, Drive }
+pub enum Tab { Clean, Grown, All }
 
 @derive(Copy, Eq, Show)
 pub enum Busy { No, Planning, Moving, Purging, Restoring }
@@ -19,6 +17,7 @@ pub enum Todo {
     PickExclusion
     Autostart(bool)
     StopScan
+    OpenRepo
 }
 
 pub enum Msg {
@@ -26,18 +25,21 @@ pub enum Msg {
     Go(Screen)
     Scan
     StopScan
-    Category(drain.rules.Category)
-    NextGroup
-    Files
-    SortBy(Sort)
-    Open(Menu)
-    Project(str)
+    Show(Tab)
     Drive(str)
+    OpenTools
+    Tool(str)
     Expand(str)
+    Detail(str)
     Pick(str)
+    PickBunch(str)
+    PickAll
+    PickOld
+    PickNone
     More
     PlanMove
     PlanPurge
+    FreeNow
     Understood
     Confirm
     Reveal(str)
@@ -45,9 +47,7 @@ pub enum Msg {
     Restore { id: str, aside: bool }
     KeepBoth
     PickHeld(str)
-    Suggestion(str)
-    Accept
-    LookAround
+    PickAllHeld
     AddRoot(drain.rules.RootKind)
     RemoveRoot(u64)
     EditAlias { id: u64, now: str }
@@ -60,40 +60,81 @@ pub enum Msg {
     Notices
     Threshold(bool)
     Compare(drain.store.Compare)
+    Language(drain.lang.Lang)
     Autostart
+    Star
+    NoStar
     DismissNotice
     DismissError
 }
 
-/// Total de una categoría y la fila que conviene mirar primero.
-pub struct Group { pub bytes: u64 = 0, pub rows: u64 = 0, pub tools: str = "", pub best: Option<u64> = .None }
+/// The rows of one project, together.
+pub struct Bunch {
+    pub key: str
+    pub name: str
+    pub tools: str = ""
+    /// The tool that identifies it: what builds it, before its package manager.
+    pub tool: str
+    pub category: drain.rules.Category
+    /// Positions in the results, largest first.
+    pub rows: Vec<u64> = []
+    pub bytes: u64 = 0
+    pub grown: i64 = 0
+    pub newest: i64 = 0
+    pub movable: u64 = 0
+}
 
-pub const VERSION: str = "0.1.0"
+/// The folders of one project inside a plan or a result.
+pub struct Card {
+    pub key: str
+    pub name: str
+    /// Folder of the project.
+    pub path: str
+    pub tool: str
+    pub category: drain.rules.Category
+    /// Without what is skipped.
+    pub bytes: u64 = 0
+    /// Positions in the list the cards were made from.
+    pub items: Vec<u64> = []
+}
+
+/// Images of a logo already on the graphics card, for a project and for one of its parts.
+@derive(Copy)
+pub struct Logo { pub big: ui.ImageId, pub small: ui.ImageId }
+
+pub const VERSION: str = "0.2.0"
+pub const REPO: str = "https://github.com/DevModee/Drain"
 pub const PAGE: u64 = 40
+/// Untouched for this long, something counts as old.
+pub const OLD_DAYS: i64 = 30
+const DAY_MS: i64 = 86_400_000
 
 pub struct State {
     pub screen: Screen = .Home
     pub view: drain.engine.View = drain.engine.View {}
-    /// Falta la primera respuesta del motor.
+    /// The engine has not answered for the first time yet.
     pub loading: bool = true
     pub broken: str = ""
     pub now: i64 = 0
-    pub groups: Vec<Group> = [Group {}, Group {}, Group {}]
-    pub category: drain.rules.Category = .Builds
     pub scanning: bool = false
     pub stopping: bool = false
     pub progress: drain.scan.Progress = drain.scan.Progress {}
     pub busy: Busy = .No
     pub error: str = ""
     // Lista
-    pub sort: Sort = .Size
-    pub menu: Menu = .None
-    pub project: str = ""
+    pub tab: Tab = .Clean
     pub drive: str = ""
+    pub tool: str = ""
+    pub tools_open: bool = false
+    pub bunches: Vec<Bunch> = []
+    /// What can be cleaned with the current filters, and in how many groups it is.
+    pub cleanable: u64 = 0
+    pub places: u64 = 0
     pub expanded: str = ""
-    pub picked: Vec<str> = []
+    pub detail: str = ""
+    pub picked: Set<str> = Set.new()
     pub limit: u64 = PAGE
-    // Confirmación
+    // Review
     pub plan: Option<drain.engine.Plan> = .None
     pub understood: bool = false
     pub report: Option<drain.engine.Report> = .None
@@ -102,16 +143,21 @@ pub struct State {
     pub conflict: str = ""
     pub done: str = ""
     // Ajustes
-    pub chosen: Vec<str> = []
     pub alias_of: u64 = 0
     pub alias: str = ""
     pub autostart: bool = false
-    /// La pantalla cambió con la ventana abierta y corresponde el fundido.
+    /// The screen changed with the window open and the fade applies.
     pub fade: bool = false
-    /// Ya se buscaron carpetas para sugerir.
-    pub looked: bool = false
+    /// The first scan was already requested: it starts by itself once.
+    pub started: bool = false
     pub todo: Vec<Todo> = []
+    /// Empty until the window can hold images.
+    pub logos: Map<str, Logo> = Map.new()
 }
+
+pub fn State.lang(s: State) -> drain.lang.Lang { s.view.settings.lang }
+
+pub fn State.logo(s: State, tool: str) -> Logo { if s.logos.lookup(tool) is .Some(x) { x } else { Logo { big: ui.ImageId.none(), small: ui.ImageId.none() } } }
 
 priv fn flip(mut list: Vec<str>, id: str) {
     let n = list.len()
@@ -123,32 +169,27 @@ pub fn has(list: Vec<str>, id: str) -> bool { for x in list { if x == id { retur
 
 priv fn State.ask(mut s: State, move job: drain.work.Job) { s.todo.push(Todo.Ask(move job)) }
 
-pub fn State.group(s: State, c: drain.rules.Category) -> Group { s.groups[slot(c)].clone() }
-
-pub fn slot(c: drain.rules.Category) -> u64 { match c { .Builds => 0, .Agents => 1, .Deps => 2 } }
-
-/// La ventana no se esconde sola mientras hay algo por confirmar o en marcha.
+/// The window does not hide by itself while there is something to confirm or in progress.
 pub fn State.holds(s: State) -> bool { s.screen == .Review || s.busy != .No }
 
 priv fn State.go(mut s: State, to: Screen) {
     s.fade = s.screen != to
     s.screen = to
-    s.menu = .None
+    s.tools_open = false
     s.error = ""
     s.done = ""
     s.conflict = ""
-    if to == .Settings && !s.looked { s.looked = true; s.ask(.LookAround) }
 }
 
 priv fn State.settings(mut s: State, to: drain.store.Settings) { s.ask(.SetSettings { to }) }
 
-/// Vuelve un paso. `false` si ya estaba en el inicio y corresponde esconder la ventana.
+/// Goes back one step. `false` if it was already at home and the window should hide.
 pub fn State.back(mut s: State) -> bool {
     if s.busy != .No { return true }
-    if s.menu != .None { s.menu = .None; return true }
+    if s.tools_open { s.tools_open = false; return true }
     let to: Screen = match s.screen {
         .Home => return false
-        .Review => if s.plan is .Some(p) && p.kind == .Purge { .Held } else { .List }
+        .Review => if s.plan is .Some(p) && p.kind == .Purge { .Held } else { .Home }
         .About => .Settings
         _ => .Home
     }
@@ -157,30 +198,45 @@ pub fn State.back(mut s: State) -> bool {
     true
 }
 
+priv fn State.scan(mut s: State) {
+    if s.scanning || s.busy != .No { return }
+    s.error = ""
+    s.scanning = true
+    s.stopping = false
+    s.progress = drain.scan.Progress { finding: true }
+    s.ask(.Scan)
+}
+
 pub fn update(mut s: State, move m: Msg) {
     match move m {
         .Back => { let _ = s.back() }
         .Go(to) => s.go(to)
-        .Scan => if !s.scanning && s.busy == .No { s.error = ""; s.scanning = true; s.stopping = false; s.progress = drain.scan.Progress {}; s.ask(.Scan) }
+        .Scan => s.scan()
         .StopScan => if s.scanning && !s.stopping { s.stopping = true; s.todo.push(.StopScan) }
-        .Category(c) => { s.category = c }
-        .NextGroup => {
-            let from = slot(s.category)
-            for step in 1..3u64 {
-                let next = (from + step) % 3
-                if s.groups[next].rows > 0 { s.category = if next == 0 { .Builds } else if next == 1 { .Agents } else { .Deps }; break }
-            }
+        .Show(tab) => { s.tab = tab; s.refilter() }
+        .Drive(d) => { s.drive = if s.drive == d { "" } else { d }; s.refilter() }
+        .OpenTools => { s.tools_open = !s.tools_open }
+        .Tool(t) => { s.tool = t; s.tools_open = false; s.refilter() }
+        .Expand(key) => { s.expanded = if s.expanded == key { "" } else { key }; s.detail = "" }
+        .Detail(id) => { s.detail = if s.detail == id { "" } else { id } }
+        .Pick(id) => if !s.picked.insert(id.clone()) { let _ = s.picked.remove(id) }
+        .PickBunch(key) => {
+            let ids: Vec<str> = []
+            for b in s.bunches { if b.key == key { ids = s.movable(b) } }
+            s.flip_all(ids)
         }
-        .Files => { s.project = ""; s.drive = ""; s.limit = PAGE; s.expanded = ""; s.go(.List) }
-        .SortBy(by) => { s.sort = by; s.limit = PAGE }
-        .Open(menu) => { s.menu = if s.menu == menu { .None } else { menu } }
-        .Project(p) => { s.project = p; s.menu = .None; s.limit = PAGE }
-        .Drive(d) => { s.drive = d; s.menu = .None; s.limit = PAGE }
-        .Expand(id) => { s.expanded = if s.expanded == id { "" } else { id } }
-        .Pick(id) => flip(mut s.picked, id)
+        .PickAll => { for b in s.bunches { for id in s.movable(b) { let _ = s.picked.insert(id.clone()) } } }
+        .PickOld => { for b in s.bunches { if s.is_old(b) { for id in s.movable(b) { let _ = s.picked.insert(id.clone()) } } } }
+        .PickNone => s.picked = Set.new()
         .More => { s.limit += PAGE }
-        .PlanMove => if s.busy == .No && !s.scanning && !s.picked.is_empty() { s.busy = .Planning; s.error = ""; s.ask(.PlanMove { ids: s.picked.clone() }) }
-        .PlanPurge => if s.busy == .No && !s.scanning && !s.held.is_empty() { s.busy = .Planning; s.error = ""; s.ask(.PlanPurge { ids: s.held.clone() }) }
+        .PlanMove => if s.busy == .No && !s.scanning && !s.picked.is_empty() { s.busy = .Planning; s.error = ""; s.ask(.PlanMove { ids: s.picked_ids() }) }
+        .PlanPurge => s.plan_purge()
+        .FreeNow => if s.busy == .No && s.report is .Some(r) && r.kind == .Move {
+            let ids: Vec<str> = []
+            for d in r.done { ids.push(d.id.clone()) }
+            s.held = ids
+            s.plan_purge()
+        }
         .Understood => { s.understood = !s.understood }
         .Confirm => {
             if s.busy != .No { return }
@@ -191,13 +247,15 @@ pub fn update(mut s: State, move m: Msg) {
             s.ask(.Run { plan, kind })
         }
         .Reveal(id) => s.ask(.Reveal { id })
-        .Exclude(id) => { s.picked.retain({ x => x != id }); s.expanded = ""; s.ask(.ExcludeRow { id }) }
+        .Exclude(id) => { let _ = s.picked.remove(id); s.detail = ""; s.ask(.ExcludeRow { id }) }
         .Restore { id, aside } => if s.busy == .No { s.busy = .Restoring; s.conflict = ""; s.error = ""; s.done = ""; s.ask(.Restore { id, aside }) }
         .KeepBoth => { s.conflict = "" }
         .PickHeld(id) => flip(mut s.held, id)
-        .Suggestion(id) => flip(mut s.chosen, id)
-        .Accept => if !s.chosen.is_empty() { s.ask(.Accept { ids: s.chosen.clone() }); s.chosen.clear() }
-        .LookAround => s.ask(.LookAround)
+        .PickAllHeld => {
+            let ids: Vec<str> = []
+            for h in s.view.held { if h.state is .Quarantined | .Purging { ids.push(h.id.clone()) } }
+            s.held = if s.held.len() == ids.len() { [] } else { ids }
+        }
         .AddRoot(kind) => s.todo.push(.PickRoot(kind))
         .RemoveRoot(id) => s.ask(.RemoveRoot { id })
         .EditAlias { id, now } => { s.alias_of = if s.alias_of == id { 0 } else { id }; s.alias = now }
@@ -215,20 +273,35 @@ pub fn update(mut s: State, move m: Msg) {
             s.settings(to)
         }
         .Compare(compare) => { let to = s.view.settings; to.compare = compare; s.settings(to) }
+        .Language(lang) => { let to = s.view.settings; to.lang = lang; s.view.settings = to; s.settings(to) }
         .Autostart => s.todo.push(.Autostart(!s.autostart))
+        .Star => { s.todo.push(.OpenRepo); s.no_star() }
+        .NoStar => s.no_star()
         .DismissNotice => s.ask(.DismissNotice)
         .DismissError => { s.error = "" }
     }
 }
 
-/// Aplica lo que contestó el motor. Devuelve la ruta que haya que mostrar en el Explorador.
+/// It asks only once, whatever the answer.
+priv fn State.no_star(mut s: State) { if s.view.star { s.view.star = false; s.ask(.StarDone) } }
+
+priv fn State.plan_purge(mut s: State) {
+    if s.busy != .No || s.scanning || s.held.is_empty() { return }
+    s.busy = .Planning
+    s.error = ""
+    s.ask(.PlanPurge { ids: s.held.clone() })
+}
+
+/// Applies what the engine answered. Returns the path to show in File Explorer, if any.
 pub fn State.take(mut s: State, move e: drain.work.Event) -> str {
     match move e {
         .Broken { why } => { s.loading = false; s.broken = why }
         .View { view } => {
             s.loading = false
             s.view = view
-            if s.view.roots.is_empty() && !s.looked { s.looked = true; s.ask(.LookAround) }
+            // The first time there is nothing to choose: it searches and measures without being asked.
+            if s.view.results is .None && !s.started { s.scan() }
+            s.started = true
             s.digest()
         }
         .Started => { s.scanning = true }
@@ -236,7 +309,7 @@ pub fn State.take(mut s: State, move e: drain.work.Event) -> str {
         .Scanned { done } => {
             s.scanning = false
             s.stopping = false
-            if done { s.picked.clear(); s.expanded = "" }
+            if done { s.picked = Set.new(); s.expanded = ""; s.detail = "" }
         }
         .Planned { plan } => {
             s.busy = .No
@@ -247,7 +320,7 @@ pub fn State.take(mut s: State, move e: drain.work.Event) -> str {
         .Finished { report } => {
             s.busy = .No
             s.plan = .None
-            s.picked.clear()
+            s.picked = Set.new()
             s.held.clear()
             s.report = .Some(report)
             s.go(.Report)
@@ -256,14 +329,14 @@ pub fn State.take(mut s: State, move e: drain.work.Event) -> str {
             s.busy = .No
             s.held.retain({ x => x != id })
             match to {
-                .Done { path, note } => { s.done = "Restaurado en $path.${if note.is_empty() { "" } else { " $note" }}" }
+                .Done { path, note } => { s.done = "${s.lang().t("Restored to", "Restaurado en")} $path.${if note.is_empty() { "" } else { " ${s.lang().say(note)}" }}" }
                 .Conflict { .. } => { s.conflict = id }
             }
         }
         .Reveal { path } => return path
         .Refused { why } => {
-            // Un pedido rechazado no deja una operación a medias en pantalla.
-            if s.busy is .Moving | .Purging { s.plan = .None; s.go(if s.busy == .Moving { .List } else { .Held }) }
+            // A refused request does not leave a half-done operation on screen.
+            if s.busy is .Moving | .Purging { s.plan = .None; s.go(if s.busy == .Moving { .Home } else { .Held }) }
             s.busy = .No
             s.error = why
         }
@@ -272,95 +345,155 @@ pub fn State.take(mut s: State, move e: drain.work.Event) -> str {
     ""
 }
 
-/// Totales por categoría y qué fila mostrar primero.
+/// What was selected and no longer exists stops being selected, and the list is built again.
 priv fn State.digest(mut s: State) {
-    let groups: Vec<Group> = [Group {}, Group {}, Group {}]
-    let ids: Vec<str> = []
-    if s.view.results is .Some(r) {
-        let tools: Vec<Map<str, u64>> = [Map.new(), Map.new(), Map.new()]
-        for i in 0..r.rows.len() {
-            let e = r.rows[i].e
-            ids.push(r.rows[i].id.clone())
-            if e.safety == .Protected { continue }
-            let c = slot(e.category())
-            groups[c].bytes += e.allocated
-            groups[c].rows += 1
-            let name = if c == 1 && !e.origin.is_empty() { e.origin.clone() } else { e.tool.clone() }
-            let sum = (tools[c].lookup(name) ?? 0) + e.allocated
-            tools[c].insert(name, sum)
-            let better = if groups[c].best is .Some(b) { score(r.rows[i]) > score(r.rows[b]) } else { true }
-            if better { groups[c].best = .Some(i) }
-        }
-        for c in 0..3u64 {
-            let names: Vec<(str, u64)> = []
-            for (k, n) in tools[c].entries() { names.push((k.clone(), n)) }
-            names.sort_by { a, b => if a.1 == b.1 { std.text.cmp(a.0, b.0) } else { b.1.cmp(a.1) } }
-            for i in 0..names.len() {
-                if i == 3 { break }
-                groups[c].tools.push(if i == 0 { names[i].0.clone() } else { " · ${names[i].0}" })
-            }
-        }
-    }
-    s.groups = groups
-    // Lo elegido que ya no existe deja de estar elegido.
-    s.picked.retain({ x => has(ids, x) })
+    let ids: Set<str> = Set.new()
+    if s.view.results is .Some(r) { for row in r.rows { if row.e.movable { let _ = ids.insert(row.id.clone()) } } }
+    let still: Set<str> = Set.new()
+    for id in s.picked.items_view() { if ids.contains(id) { let _ = still.insert(id.clone()) } }
+    s.picked = still
     let kept: Vec<str> = []
     for h in s.view.held { kept.push(h.id.clone()) }
     s.held.retain({ x => has(kept, x) })
-    if s.groups[slot(s.category)].rows == 0 { for c in 0..3u64 { if groups_of(c) != s.category && s.groups[c].rows > 0 { s.category = groups_of(c); break } } }
+    if !s.tool.is_empty() && !s.has_tool() { s.tool = "" }
+    s.arrange()
 }
 
-priv fn groups_of(i: u64) -> drain.rules.Category { if i == 0 { .Builds } else if i == 1 { .Agents } else { .Deps } }
-
-/// Primero lo que creció de verdad, después lo que se puede mover, después lo más grande.
-priv fn score(r: drain.engine.Row) -> u64 {
-    let grown = if r.delta is .Some(d) && d.bytes > 50 * 1_048_576 { d.bytes.to_u64() } else { 0 }
-    let n = if r.e.movable { r.e.allocated * 3 } else { r.e.allocated }
-    grown * 8 + n
+priv fn State.refilter(mut s: State) {
+    s.limit = PAGE
+    s.expanded = ""
+    s.detail = ""
+    s.arrange()
 }
 
-priv fn State.order(s: State, a: drain.engine.Row, b: drain.engine.Row, ia: u64, ib: u64) -> std.Ordering {
-    let (x, y) = (weight(a, s.sort), weight(b, s.sort))
-    if x == y { ia.cmp(ib) } else { y.cmp(x) }
+/// Name of the group of a row. What does not belong to a project goes by its origin.
+priv fn owner(e: drain.scan.Entry) -> str {
+    if !e.project.is_empty() { e.owner() } else if !e.origin.is_empty() { e.origin.clone() } else { e.tool.clone() }
 }
 
-priv fn weight(r: drain.engine.Row, by: Sort) -> i64 {
-    if by == .Size { r.e.allocated.to_i64() } else if r.delta is .Some(d) { d.bytes } else { std.i64.MIN }
-}
-
-/// Posiciones de las filas de la lista, con los filtros puestos: primero lo revisable y después lo protegido.
-pub fn State.listed(s: State) -> (Vec<u64>, Vec<u64>) {
-    let open: Vec<u64> = []
-    let shut: Vec<u64> = []
-    let .Some(r) = s.view.results else { return (open, shut) }
-    for i in 0..r.rows.len() {
-        let e = r.rows[i].e
-        if e.category() != s.category || (!s.project.is_empty() && e.project != s.project) || (!s.drive.is_empty() && e.drive() != s.drive) { continue }
-        if e.safety == .Protected { shut.push(i) } else { open.push(i) }
-    }
-    open.sort_by { a, b => s.order(r.rows[a], r.rows[b], a, b) }
-    shut.sort_by { a, b => s.order(r.rows[a], r.rows[b], a, b) }
-    (open, shut)
-}
-
-/// Proyectos o discos presentes en la categoría, en orden.
-pub fn State.choices(s: State, menu: Menu) -> Vec<str> {
-    let seen: Set<str> = Set.new()
-    let out: Vec<str> = []
+/// Builds the groups of the chosen tab with the current filters.
+priv fn State.arrange(mut s: State) {
+    let out: Vec<Bunch> = []
+    let at: Map<str, u64> = Map.new()
+    let clean: Set<str> = Set.new()
+    s.cleanable = 0
     if s.view.results is .Some(r) {
-        for row in r.rows {
-            if row.e.category() != s.category { continue }
-            let name = if menu == .Project { row.e.project.clone() } else { row.e.drive() }
-            if !name.is_empty() && seen.insert(name.clone()) { out.push(name) }
+        let order: Vec<u64> = []
+        for i in 0..r.rows.len() { order.push(i) }
+        order.sort_by { a, b => if r.rows[a].e.allocated == r.rows[b].e.allocated { a.cmp(b) } else { r.rows[b].e.allocated.cmp(r.rows[a].e.allocated) } }
+        for i in order {
+            let e = r.rows[i].e
+            if (!s.drive.is_empty() && e.drive() != s.drive) || (!s.tool.is_empty() && e.tool != s.tool) { continue }
+            let name = owner(e)
+            let key = "${e.home}|${e.drive()}|$name"
+            if e.movable { s.cleanable += e.allocated; let _ = clean.insert(key.clone()) }
+            let grown: i64 = if r.rows[i].delta is .Some(d) { d.bytes } else { 0 }
+            let shown = match s.tab { .Clean => e.movable, .Grown => grown > 0, .All => true }
+            if !shown { continue }
+            let ix = if at.lookup(key) is .Some(x) { x } else {
+                out.push(Bunch { key: key.clone(), name, tool: e.tool.clone(), category: e.category() })
+                at.insert(key, out.len() - 1)
+                out.len() - 1
+            }
+            out[ix].rows.push(i)
+            out[ix].bytes += e.allocated
+            out[ix].grown += grown
+            if e.newest > out[ix].newest { out[ix].newest = e.newest }
+            if e.movable { out[ix].movable += 1 }
+            if out[ix].category == .Deps && e.category() != .Deps { out[ix].tool = e.tool.clone(); out[ix].category = e.category() }
+            let known = for t in out[ix].tools.split(" · ") { if t == e.tool { break true } } else { false }
+            if !known {
+                let was = out[ix].tools.clone()
+                out[ix].tools = if was.is_empty() { e.tool.clone() } else if out[ix].tool == e.tool { "${e.tool} · $was" } else { "$was · ${e.tool}" }
+            }
         }
     }
-    out.sort_by { a, b => std.text.cmp(std.text.lower(a), std.text.lower(b)) }
+    s.places = clean.len()
+    let by_growth = s.tab == .Grown
+    out.sort_by { a, b =>
+        let c = if by_growth { b.grown.cmp(a.grown) } else { b.bytes.cmp(a.bytes) }
+        if c == .Equal { std.text.cmp(a.key, b.key) } else { c }
+    }
+    s.bunches = move out
+}
+
+priv fn State.has_tool(s: State) -> bool { for (t, _) in s.tools() { if t == s.tool { return true } } else { false } }
+
+/// Tools present in the tab and how much they take, largest first. Ignores the tool filter.
+pub fn State.tools(s: State) -> Vec<(str, u64)> {
+    let sums: Map<str, u64> = Map.new()
+    let names: Vec<str> = []
+    if s.view.results is .Some(r) {
+        for row in r.rows {
+            if (s.tab == .Clean && !row.e.movable) || row.e.tool.is_empty() { continue }
+            if sums.lookup(row.e.tool) is .Some(was) { sums.insert(row.e.tool.clone(), was + row.e.allocated) }
+            else { sums.insert(row.e.tool.clone(), row.e.allocated); names.push(row.e.tool.clone()) }
+        }
+    }
+    let out: Vec<(str, u64)> = []
+    for n in names { out.push((n.clone(), sums.lookup(n) ?? 0)) }
+    out.sort_by { a, b => if a.1 == b.1 { std.text.cmp(a.0, b.0) } else { b.1.cmp(a.1) } }
     out
+}
+
+/// Folder of the project a result belongs to: its path without the part shown as `short`.
+priv fn base_of(path: str, short: str) -> str {
+    let tail = short.replace("/", "\\")
+    if path.len() > tail.len() + 1 && path.ends_with("\\$tail") { path[0..path.len() - tail.len() - 1].clone() } else { path.clone() }
+}
+
+/// Groups the folders of a plan or a result by project, largest first. What is skipped goes last.
+pub fn cards(items: Vec<drain.engine.Item>) -> Vec<Card> {
+    let out: Vec<Card> = []
+    for i in 0..items.len() {
+        let it = items[i]
+        let f = it.kind.facts()
+        let path = base_of(it.path, it.short)
+        let key = "${it.project}|${std.text.lower(path)}"
+        let at: Option<u64> = .None
+        for k in 0..out.len() { if out[k].key == key { at = .Some(k) } }
+        let ix = at ?? out.len()
+        if ix == out.len() { out.push(Card { key, name: if it.project.is_empty() { it.tool.clone() } else { it.project.clone() }, path, tool: it.tool.clone(), category: f.category }) }
+        out[ix].items.push(i)
+        if it.blocked.is_empty() { out[ix].bytes += it.bytes }
+        if out[ix].category == .Deps && f.category != .Deps { out[ix].tool = it.tool.clone(); out[ix].category = f.category }
+    }
+    for c in 0..out.len() { out[c].items.sort_by { a, b => if items[a].bytes == items[b].bytes { a.cmp(b) } else { items[b].bytes.cmp(items[a].bytes) } } }
+    out.sort_by { a, b => if a.bytes == b.bytes { std.text.cmp(a.key, b.key) } else { b.bytes.cmp(a.bytes) } }
+    out
+}
+
+pub fn State.movable(s: State, b: Bunch) -> Vec<str> {
+    let ids: Vec<str> = []
+    if s.view.results is .Some(r) { for i in b.rows { if r.rows[i].e.movable { ids.push(r.rows[i].id.clone()) } } }
+    ids
+}
+
+/// Selects everything, or nothing if everything was selected.
+priv fn State.flip_all(mut s: State, ids: Vec<str>) {
+    let all = for id in ids { if !s.picked.contains(id) { break false } } else { true }
+    for id in ids { if all { let _ = s.picked.remove(id) } else { let _ = s.picked.insert(id.clone()) } }
+}
+
+pub fn State.is_old(s: State, b: Bunch) -> bool { s.now - b.newest > OLD_DAYS * DAY_MS }
+
+/// How much the list offers to select, and how much of it is old.
+pub fn State.offers(s: State) -> (u64, u64) {
+    let (all, old): (u64, u64) = (0, 0)
+    for b in s.bunches { all += b.movable; if s.is_old(b) { old += b.movable } }
+    (all, old)
+}
+
+/// In the order of the results, so the review is stable.
+priv fn State.picked_ids(s: State) -> Vec<str> {
+    let ids: Vec<str> = []
+    if s.view.results is .Some(r) { for row in r.rows { if s.picked.contains(row.id) { ids.push(row.id.clone()) } } }
+    ids
 }
 
 pub fn State.picked_bytes(s: State) -> u64 {
     let n: u64 = 0
-    if s.view.results is .Some(r) { for row in r.rows { if has(s.picked, row.id) { n += row.e.allocated } } }
+    if s.view.results is .Some(r) { for row in r.rows { if s.picked.contains(row.id) { n += row.e.allocated } } }
     n
 }
 

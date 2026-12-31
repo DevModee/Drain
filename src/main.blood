@@ -1,29 +1,29 @@
-/// Drain: diagnóstico de disco para proyectos, desde la bandeja de Windows.
-/// `drain [--tray] [--data CARPETA] [--home CARPETA] [--trace ARCHIVO]`
+/// Drain: disk diagnosis for projects, from the Windows tray.
+/// `drain [--tray] [--data FOLDER] [--home FOLDER] [--trace FILE]`
 namespace drain
 
 @derive(Copy, Eq, Show)
 priv enum Win { Panel }
 
-/// Con el panel cerrado, la ventana sigue lista este tiempo por si se vuelve a abrir.
-/// Después se cierra y se devuelve la memoria de la placa de video.
+/// With the panel closed, the window stays ready this long in case it opens again.
+/// Then it closes and the graphics memory is given back.
 const WARM_MS: u64 = 30_000
-/// Un clic en el icono primero le saca el foco al panel. Dentro de este plazo, el clic lo cierra.
+/// A click on the icon first takes the focus from the panel. Within this time, the click closes it.
 const SAME_CLICK_MS: u64 = 350
 
 struct Options {
-    /// Arrancar sin mostrar el panel.
+    /// Start without showing the panel.
     tray: bool = false
     data: str = ""
     home: str = ""
     trace: str = ""
 }
 
-/// Lo que ve una vuelta de la ventana: el estado y dónde está el panel.
+/// What one turn of the window sees: the state and where the panel is.
 struct Live {
     s: drain.app.State
     open: bool = false
-    /// La ventana existe, visible o no.
+    /// The window exists, visible or not.
     warm: bool = false
     focused: bool = false
     picking: bool = false
@@ -59,7 +59,7 @@ priv fn config(o: Options) -> drain.engine.Config needs { std.sys.Env } {
     let local = env("LOCALAPPDATA")
     let c = drain.engine.Config { data: if o.data.is_empty() { "$local\\Drain" } else { o.data.clone() }, home: env("USERPROFILE"), local, roaming: env("APPDATA"), system }
     if !o.home.is_empty() {
-        // Un perfil aparte para probar: no se miran las carpetas de la cuenta.
+        // A separate profile to try things: the folders of the account are not looked at.
         c.home = o.home.clone()
         c.local = "${o.home}\\AppData\\Local"
         c.roaming = "${o.home}\\AppData\\Roaming"
@@ -73,7 +73,7 @@ pub fn main() -> u8 {
         let o = options()
         let c = config(o)
         if c.data.starts_with("\\") { return 2 }
-        // Cada carpeta de datos tiene su propia instancia.
+        // Each data folder has its own instance.
         let key = if o.data.is_empty() { "app" } else { drain.os.sha(std.text.lower(o.data))[0..12].clone() }
         match drain.shell.open(key) { .First => {}, .AlreadyRunning => return 0, .Failed => return 2 }
         let jobs = std.sync.Channel.unbounded<drain.work.Job>()
@@ -82,7 +82,7 @@ pub fn main() -> u8 {
         scope {
             let worker = fork { drain.work.run(c, jobs, events, cancel) }
             run(o, jobs, events, cancel)
-            // El análisis se corta. Una operación de archivos termina su paso.
+            // The scan is cut short. A file operation finishes its step.
             cancel.store(1, .Relaxed)
             jobs.close()
             worker.join_ok()
@@ -109,33 +109,42 @@ priv fn Live.show(mut l: Live) needs { drain.shell.Win } {
     l.open = true
     l.focused = false
     l.s.fade = false
-    if !l.warm && l.s.screen is .Settings | .About | .Held | .List { l.s.screen = .Home; l.s.menu = .None }
+    if !l.warm && l.s.screen is .Settings | .About | .Held { l.s.screen = .Home; l.s.tools_open = false }
     if !l.warm { drain.shell.all_cores() }
     l.warm = true
 }
 
 priv fn tip(s: drain.app.State) -> str {
-    if s.scanning { return "Drain · Analizando" }
-    if s.view.results is .Some(r) { return "Drain · ${drain.text.size(r.reviewable)} para revisar" }
+    let l = s.lang()
+    if s.scanning { return "Drain · ${l.t("Scanning", "Buscando")}" }
+    if s.view.results is .Some(r) { return "Drain · ${drain.text.size(l, r.cleanable)} ${l.t("to clean", "para limpiar")}" }
     "Drain"
 }
 
-/// Menú del icono. Los números son las acciones de `chosen`.
-priv fn menu(s: drain.app.State) -> i32 needs { drain.shell.Win } {
-    let scan = if s.scanning { "3\tCancelar análisis" } else if s.view.roots.is_empty() { "2\tElegir carpetas" } else { "2\tAnalizar" }
-    let daily = if !s.view.settings.daily { "" } else if s.view.settings.paused { "\n4\tReanudar análisis diario" } else { "\n4\tPausar análisis diario" }
-    drain.shell.menu("1\tAbrir\n$scan$daily\n5\tAjustes\n\n6\tSalir")
+/// Notice for the first scan when the panel was closed meanwhile.
+priv fn found(l: drain.lang.Lang, bytes: u64) -> str {
+    if bytes == 0 { return l.t("The scan is done. There is nothing to clean.", "Terminó la búsqueda. No hay nada para limpiar.") }
+    "${l.t("Found", "Encontré")} ${drain.text.size(l, bytes)} ${l.t("to clean", "para limpiar")}."
 }
 
-/// Selector de carpetas de Windows. `.None` si se canceló.
-priv fn pick(title: str) -> Option<str> needs { ui.desktop.Host } fails { ui.desktop.Error } {
-    let got = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(title.clone()), prompt: .Some("Elegir"), can_choose_files: false, can_choose_directories: true })?
+/// Menu of the icon. The numbers are the actions of `chosen`.
+priv fn menu(s: drain.app.State) -> i32 needs { drain.shell.Win } {
+    let l = s.lang()
+    let scan = if s.scanning { l.t("3\tCancel the scan", "3\tCancelar la búsqueda") } else { l.t("2\tScan now", "2\tBuscar ahora") }
+    let daily = if !s.view.settings.daily { "" } else if s.view.settings.paused { l.t("\n4\tResume the daily scan", "\n4\tReanudar la búsqueda diaria") } else { l.t("\n4\tPause the daily scan", "\n4\tPausar la búsqueda diaria") }
+    drain.shell.menu("${l.t("1\tOpen", "1\tAbrir")}\n$scan$daily\n${l.t("5\tSettings", "5\tAjustes")}\n\n${l.t("6\tExit", "6\tSalir")}")
+}
+
+/// Windows folder picker. `.None` if it was canceled.
+priv fn pick(title: str, ok: str) -> Option<str> needs { ui.desktop.Host } fails { ui.desktop.Error } {
+    let got = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(title.clone()), prompt: .Some(ok.clone()), can_choose_files: false, can_choose_directories: true })?
     if got is .Some(list) && !list.is_empty() { .Some(list[0].clone()) } else { .None }
 }
 
-/// Atiende lo que dejó pendiente una acción.
+/// Takes care of what an action left pending.
 priv fn Live.work(mut l: Live, jobs: std.sync.Channel<drain.work.Job>, cancel: std.sync.Atomic<u32>) needs { drain.shell.Win, ui.desktop.Host } {
     let todo = std.mem.take(mut l.s.todo)
+    let g = l.s.lang()
     for t in todo {
         match t {
             .Ask(job) => {
@@ -143,24 +152,36 @@ priv fn Live.work(mut l: Live, jobs: std.sync.Channel<drain.work.Job>, cancel: s
                 let _ = jobs.send(job.clone())
             }
             .StopScan => cancel.store(1, .Relaxed)
+            .OpenRepo => ui.desktop.open_url(drain.app.REPO) catch { f => { l.s.error = g.t("Could not open the browser ($f).", "No se pudo abrir el navegador ($f).") } }
             .Autostart(on) => {
-                if !drain.shell.set_autostart(on) { l.s.error = "Windows no permitió cambiar el inicio automático." }
+                if !drain.shell.set_autostart(on) { l.s.error = g.t("Windows did not allow changing the startup setting.", "Windows no permitió cambiar el inicio automático.") }
                 l.s.autostart = drain.shell.autostart()
             }
             .PickRoot(kind) => {
                 l.picking = true
                 l.s.error = ""
-                let got = pick(if kind == .Folder { "Elegir una carpeta de trabajo" } else { "Elegir el perfil de ${kind.label()}" }) catch { f => { l.s.error = "No se pudo abrir el selector ($f)."; .None } }
+                let got = pick(if kind == .Folder { g.t("Choose a folder with projects", "Elegir una carpeta con proyectos") } else { g.t("Choose the ${kind.label()} profile", "Elegir el perfil de ${kind.label()}") }, g.t("Choose", "Elegir")) catch { f => { l.s.error = g.t("Could not open the folder picker ($f).", "No se pudo abrir el selector ($f)."); .None } }
                 if got is .Some(path) { let _ = jobs.send(.AddRoot { path: path.clone(), kind }) }
             }
             .PickExclusion => {
                 l.picking = true
                 l.s.error = ""
-                let got = pick("Elegir una carpeta para excluir") catch { f => { l.s.error = "No se pudo abrir el selector ($f)."; .None } }
+                let got = pick(g.t("Choose a folder to hide", "Elegir una carpeta para ocultar"), g.t("Choose", "Elegir")) catch { f => { l.s.error = g.t("Could not open the folder picker ($f).", "No se pudo abrir el selector ($f)."); .None } }
                 if got is .Some(path) { let _ = jobs.send(.ExcludePath { path: path.clone() }) }
             }
         }
     }
+}
+
+/// Draws every logo at the exact size of this screen.
+priv fn upload(old: Map<str, drain.app.Logo>, mut sh: ui.Window, scale: f32) -> Map<str, drain.app.Logo> needs { ui.WindowHost } {
+    let out: Map<str, drain.app.Logo> = Map.new()
+    let (big, small) = ((drain.look.LOGO * scale + 0.5).to_u64(), (drain.look.LOGO_SMALL * scale + 0.5).to_u64())
+    for name in drain.logo.NAMES {
+        if old.lookup(name) is .Some(x) { sh.release_image(x.big); sh.release_image(x.small) }
+        out.insert(name.clone(), drain.app.Logo { big: sh.upload_image(drain.mark.logo(name, big), big, big), small: sh.upload_image(drain.mark.logo(name, small), small, small) })
+    }
+    out
 }
 
 priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync.Channel<drain.work.Event>, cancel: std.sync.Atomic<u32>) needs { drain.shell.Win, std.sys.Fs, std.sys.Clock, ui.WindowHost, ui.desktop.Host } {
@@ -174,11 +195,15 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
     drain.shell.few_cores()
     let hidden_at: u64 = 0
     let blurred_at: u64 = 0
-    // Desde cuándo se espera el primer cuadro útil: 0 si no se espera ninguno.
+    // Since when the first useful frame is awaited: 0 if none is.
     let opening = false
-    // El fundido entre pantallas avanza solo si se siguen pidiendo cuadros.
+    // The fade between screens only advances if frames keep being requested.
     let screen = l.s.screen
     let moving_until: u64 = 0
+    // The first scan finished with the panel closed: it has to be announced.
+    let newly = false
+    // Scale the logos were drawn for. Zero while there are none.
+    let logo_scale: f32 = 0.0
     if !o.tray { l.show(); opening = true }
     while true {
         if !l.warm && !r.is_open(.Panel) && events.len() == 0 { drain.shell.wait(0) }
@@ -190,8 +215,18 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
             dirty = true
             if event is .Notice { text } { drain.shell.notice("Drain", text) }
             if event is .Broken { .. } { l.show() }
+            // Measuring millions of files with two cores would take forever.
+            if event is .Started { drain.shell.all_cores() }
+            if event is .Scanned { done } {
+                drain.shell.few_cores()
+                newly = done && l.s.view.results is .None && !l.open
+            }
+            if event is .View { view } && newly && view.results is .Some(first) {
+                newly = false
+                drain.shell.notice("Drain", found(view.settings.lang, first.cleanable))
+            }
             let path = l.s.take(event.clone())
-            if !path.is_empty() { ui.desktop.reveal_file(path) catch { f => { l.s.error = "No se pudo abrir el Explorador ($f)." } } }
+            if !path.is_empty() { ui.desktop.reveal_file(path) catch { f => { l.s.error = l.s.lang().t("Could not open File Explorer ($f).", "No se pudo abrir el Explorador ($f).") } } }
         }
         if (e & drain.shell.LEFT) != 0 {
             if l.open { l.open = false; hidden_at = ms }
@@ -204,7 +239,7 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
             let choice = menu(l.s)
             if choice == 6 { break }
             if choice == 1 { l.show(); opening = true }
-            if choice == 2 { if l.s.view.roots.is_empty() { l.show() } else { drain.app.update(mut l.s, .Scan) } }
+            if choice == 2 { drain.app.update(mut l.s, .Scan) }
             if choice == 3 { drain.app.update(mut l.s, .StopScan) }
             if choice == 4 { drain.app.update(mut l.s, .Paused) }
             if choice == 5 { l.show(); drain.app.update(mut l.s, .Go(.Settings)) }
@@ -218,7 +253,7 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
         if !l.warm && !r.is_open(.Panel) { continue }
 
         let now = std.sys.Clock.wall().ns / 1_000_000
-        // Los tiempos relativos cambian de a minutos.
+        // Relative times change by the minute.
         if now / 60_000 != l.s.now / 60_000 { dirty = true }
         l.s.now = now
         if l.s.screen != screen { screen = l.s.screen; moving_until = ms + 260 }
@@ -236,11 +271,16 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
             if m is .Back { if !l.s.back() { l.open = false } } else { drain.app.update(mut l.s, move m) }
         }) { break }
 
+        // Images live and die with the window.
+        if r.window(.Panel) is .Some(info) {
+            if info.scale != logo_scale { r.with_window(.Panel, { mut sh => l.s.logos = upload(l.s.logos, mut sh, info.scale) }); logo_scale = info.scale; r.invalidate_all(); r.wake_now() }
+        } else if logo_scale != 0.0 { l.s.logos = Map.new(); logo_scale = 0.0 }
+
         let after = clock.elapsed_ns() / 1_000_000
         if l.open {
             if opening {
                 let front = drain.shell.dress()
-                if !l.s.loading { opening = false; drain.shell.few_cores(); note(o, "panel ${drain.shell.since_click_us()} us, al frente $front") }
+                if !l.s.loading { opening = false; if !l.s.scanning { drain.shell.few_cores() }; note(o, "panel ${drain.shell.since_click_us()} us, in front $front") }
             }
             if r.window(.Panel) is .Some(info) {
                 if info.focused { l.picking = false }
@@ -248,11 +288,11 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
                 l.focused = info.focused
             }
         } else if was_open {
-            // Se cerró desde adentro, con Escape.
+            // It was closed from inside, with Escape.
             hidden_at = after
         }
         if !l.open { l.focused = false }
-        if !l.warm && !r.is_open(.Panel) { drain.shell.trim(); note(o, "panel liberado") }
+        if !l.warm && !r.is_open(.Panel) { drain.shell.trim(); note(o, "panel released") }
     }
     r.close()
 }

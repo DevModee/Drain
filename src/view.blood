@@ -1,4 +1,4 @@
-/// La ventana: marco común, inicio y primer uso.
+/// The window: common frame, home and first use.
 namespace drain.view
 
 pub fn draw(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
@@ -14,12 +14,11 @@ pub fn draw(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
             if !s.broken.is_empty() { broken(s, mut v) }
             else { match s.screen {
                 .Home => home(s, mut v)
-                .List => drain.view_list.list(s, mut v)
                 .Review => drain.view_list.review(s, mut v)
                 .Report => drain.view_list.report(s, mut v)
                 .Held => drain.view_held.held(s, mut v)
                 .Settings => drain.view_settings.settings(s, mut v)
-                .About => drain.view_settings.about(mut v)
+                .About => drain.view_settings.about(s, mut v)
             } }
         }
     }
@@ -27,10 +26,10 @@ pub fn draw(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
     v.key(ui.KeyIn.F { n: 5 }, ui.Mods {}, .Scan)
 }
 
-/// Encabezado de las pantallas interiores.
-pub fn header(mut v: ui.View<drain.app.Msg>, title: str, right: str) {
+/// Header of the inner screens.
+pub fn header(l: drain.lang.Lang, mut v: ui.View<drain.app.Msg>, title: str, right: str) {
     v.row("head", ui.Box { h: drain.look.fixed(30.0), align: .Center, gap: 6.0 }) { mut v =>
-        drain.look.icon_button(mut v, "back", .Left, "Volver", drain.look.TEXT, .Back)
+        drain.look.icon_button(mut v, "back", .Left, l.t("Back", "Volver"), drain.look.TEXT, .Back)
         drain.look.text(mut v, "title", title, 16.0, drain.look.SEMI, drain.look.TEXT)
         v.describe_heading()
         v.space()
@@ -38,27 +37,28 @@ pub fn header(mut v: ui.View<drain.app.Msg>, title: str, right: str) {
     }
 }
 
-/// Franja con un mensaje. Se cierra con su botón.
-pub fn strip(mut v: ui.View<drain.app.Msg>, key: str, s: str, color: u32, move close: Option<drain.app.Msg>) {
+/// Strip with a message. It closes with its button.
+pub fn strip(l: drain.lang.Lang, mut v: ui.View<drain.app.Msg>, key: str, s: str, color: u32, move close: Option<drain.app.Msg>) {
     let st = v.style(ui.Style { radius: 9.0, bg: .Some(drain.look.wash(color, 0.24)), pad: ui.Insets { left: 11.0, top: 7.0, right: 5.0, bottom: 7.0 } })
     v.row(key, ui.Box { align: .Center, gap: 6.0, style: st }) { mut v =>
         drain.look.para(mut v, "t", s, 12.0, drain.look.TEXT)
-        if close is .Some(m) { drain.look.icon_button(mut v, "x", .Close, "Cerrar el mensaje", drain.look.SOFT, m.clone()) }
+        if close is .Some(m) { drain.look.icon_button(mut v, "x", .Close, l.t("Dismiss", "Cerrar el mensaje"), drain.look.SOFT, m.clone()) }
     }
     v.describe_live_polite()
 }
 
-/// Mensajes que valen para cualquier pantalla.
+/// Messages that apply to any screen.
 pub fn messages(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
-    if !s.error.is_empty() { drain.look.gap(mut v, "ge", 10.0); strip(mut v, "error", s.error, drain.look.HOT, .Some(.DismissError)) }
+    if !s.error.is_empty() { drain.look.gap(mut v, "ge", 10.0); strip(s.lang(), mut v, "error", s.lang().say(s.error), drain.look.HOT, .Some(.DismissError)) }
 }
 
 priv fn broken(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
+    let l = s.lang()
     brand(mut v)
     v.col("mid", ui.Box { h: .Fill, justify: .Center, gap: 8.0 }) { mut v =>
-        drain.look.text(mut v, "t", "Drain no puede abrir sus datos", 16.0, drain.look.SEMI, drain.look.TEXT)
-        drain.look.para(mut v, "p", s.broken, 13.0, drain.look.SOFT)
-        drain.look.para(mut v, "q", "No se tocó ninguna carpeta. Cerrá Drain desde la bandeja y volvé a abrirlo.", 12.0, drain.look.DIM)
+        drain.look.text(mut v, "t", l.t("Drain cannot open its data", "Drain no puede abrir sus datos"), 16.0, drain.look.SEMI, drain.look.TEXT)
+        drain.look.para(mut v, "p", l.say(s.broken), 13.0, drain.look.SOFT)
+        drain.look.para(mut v, "q", l.t("No folder was touched. Exit Drain from the tray and open it again.", "No se tocó ninguna carpeta. Cerrá Drain desde la bandeja y volvé a abrirlo."), 12.0, drain.look.DIM)
     }
 }
 
@@ -70,63 +70,79 @@ priv fn brand(mut v: ui.View<drain.app.Msg>) {
     }
 }
 
-// Inicio
+// Home: a single list with what can be cleaned
 
 priv fn home(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
+    let l = s.lang()
     v.row("top", ui.Box { h: drain.look.fixed(30.0), align: .Center, gap: 2.0 }) { mut v =>
         brand(mut v)
         v.space()
-        if s.scanning { drain.look.text(mut v, "age", if s.stopping { "Cancelando" } else { "Analizando" }, 11.5, drain.look.REGULAR, drain.look.DIM) }
+        if s.scanning && s.view.results is .Some(_) { drain.look.text(mut v, "age", if s.stopping { l.t("Canceling", "Cancelando") } else { working(s) }, 11.5, drain.look.REGULAR, drain.look.DIM) }
         else if s.view.results is .Some(r) {
             let old = s.now - r.scan.finished > 86_400_000
-            drain.look.text(mut v, "age", if s.now - r.scan.finished < 60_000 { "Recién analizado" } else { "Análisis de ${drain.text.ago(s.now - r.scan.finished)}" }, 11.5, drain.look.REGULAR, if old { drain.look.AMBER } else { drain.look.DIM })
-            v.spacer("g", drain.look.fixed(4.0), drain.look.fixed(1.0))
-            drain.look.icon_button(mut v, "again", .Refresh, "Analizar de nuevo", drain.look.DIM, .Scan)
+            drain.look.text(mut v, "age", "${l.t("Scanned", "Medido")} ${drain.text.ago(l, s.now - r.scan.finished)}", 11.5, drain.look.REGULAR, if old { drain.look.AMBER } else { drain.look.DIM })
         }
-        drain.look.icon_button(mut v, "gear", .Gear, "Ajustes", drain.look.DIM, .Go(.Settings))
+        v.spacer("g", drain.look.fixed(4.0), drain.look.fixed(1.0))
+        if s.view.results is .Some(_) {
+            if s.scanning { drain.look.icon_button(mut v, "stop", .Close, l.t("Cancel the scan", "Cancelar la búsqueda"), drain.look.DIM, .StopScan) }
+            else { drain.look.icon_button(mut v, "again", .Refresh, l.t("Scan again", "Buscar de nuevo"), drain.look.DIM, .Scan) }
+        }
+        drain.look.icon_button(mut v, "gear", .Gear, l.t("Settings", "Ajustes"), drain.look.DIM, .Go(.Settings))
     }
-    if !s.view.notice.is_empty() { drain.look.gap(mut v, "gn", 8.0); strip(mut v, "notice", s.view.notice, drain.look.AMBER, .Some(.DismissNotice)) }
+    if !s.view.notice.is_empty() { drain.look.gap(mut v, "gn", 8.0); strip(l, mut v, "notice", l.say(s.view.notice), drain.look.AMBER, .Some(.DismissNotice)) }
     messages(s, mut v)
     if s.loading { return }
-    if s.view.roots.is_empty() { drain.view_settings.welcome(s, mut v); return }
     let .Some(r) = s.view.results else { first(s, mut v); return }
+    if s.view.star { star(s, mut v) }
     figure(s, r, mut v)
-    bar(s, mut v)
-    v.col("rows", ui.Box { gap: 1.0 }) { mut v =>
-        group(s, mut v, .Builds, "Compilaciones")
-        group(s, mut v, .Agents, "Agentes")
-        group(s, mut v, .Deps, "Dependencias")
-    }
-    drain.look.gap(mut v, "g1", 9.0)
-    drain.look.rule(mut v, "line")
-    advice(s, r, mut v)
-    v.spacer("fill", drain.look.fixed(1.0), .Fill)
-    v.row("act", ui.Box { gap: 9.0 }) { mut v =>
-        if s.scanning { drain.look.button(mut v, "stop", if s.stopping { "Cancelando" } else { "Cancelar" }, if s.stopping { .Off } else { .Plain }, 122.0, .StopScan) }
-        else if r.stale_scope || r.rows.is_empty() { drain.look.button(mut v, "scan", "Analizar", .Plain, 122.0, .Scan) }
-        else { drain.look.button(mut v, "next", "Siguiente grupo", .Plain, 122.0, .NextGroup) }
-        drain.look.button(mut v, "files", "Revisar archivos", if s.group(s.category).rows > 0 { .Primary } else { .Off }, 0.0, .Files)
-    }
+    drives(s, mut v)
+    tabs(s, mut v)
+    drain.look.rule(mut v, "l1")
+    if s.tools_open { tools(s, mut v) } else { drain.view_list.list(s, r, mut v) }
+    drain.look.rule(mut v, "l2")
+    drain.view_list.actions(s, mut v)
     foot(s, mut v)
 }
 
-/// Acceso a la cuarentena. Lo guardado y lo liberado van por separado.
+priv fn working(s: drain.app.State) -> str {
+    let l = s.lang()
+    if s.progress.finding { l.t("Searching", "Buscando") } else if s.progress.checking { l.t("Checking", "Comprobando") } else { "${drain.text.count(l, s.progress.files)} ${l.t("files", "archivos")}" }
+}
+
+/// Shown only once, when Drain already freed space.
+priv fn star(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
+    let l = s.lang()
+    drain.look.gap(mut v, "gs", 8.0)
+    let st = v.style(ui.Style { radius: 9.0, bg: .Some(drain.look.wash(drain.look.LAVENDER, 0.24)), pad: ui.Insets { left: 11.0, top: 4.0, right: 5.0, bottom: 4.0 } })
+    v.row("star", ui.Box { align: .Center, gap: 4.0, style: st }) { mut v =>
+        drain.look.icon(mut v, "i", .Star, 14.0, drain.look.AMBER)
+        drain.look.gap(mut v, "g", 1.0)
+        drain.look.para(mut v, "t", "${l.t("You have freed", "Ya liberaste")} ${drain.text.size(l, s.view.freed)}", 12.0, drain.look.TEXT)
+        drain.look.link(mut v, "go", l.t("Star it on GitHub", "Dejar una estrella"), drain.look.TEXT, .Star)
+        drain.look.icon_button(mut v, "x", .Close, l.t("Do not ask again", "No volver a preguntar"), drain.look.SOFT, .NoStar)
+    }
+    v.describe_live_polite()
+}
+
+/// Way into the quarantine. What is kept and what was freed go apart.
 priv fn foot(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
-    drain.look.gap(mut v, "g2", 8.0)
+    let l = s.lang()
+    drain.look.gap(mut v, "g2", 6.0)
     let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 5.0), ..drain.look.press(v.scope_id().child("held"), 8.0) })
     v.row("held", ui.Box { align: .Center, gap: 7.0, style: st }) { mut v =>
         drain.look.icon(mut v, "i", .Box, 14.0, drain.look.DIM)
-        drain.look.text(mut v, "t", if s.view.held_bytes == 0 { "Cuarentena vacía" } else { "En cuarentena ${drain.text.size(s.view.held_bytes)}" }, 11.5, drain.look.REGULAR, drain.look.DIM)
+        let some = s.view.held_bytes > 0
+        drain.look.text(mut v, "t", if some { "${drain.text.size(l, s.view.held_bytes)} ${l.t("in quarantine, still using disk", "en cuarentena, todavía ocupan disco")}" } else { l.t("Quarantine is empty", "Cuarentena vacía") }, 11.5, drain.look.REGULAR, if some { drain.look.AMBER } else { drain.look.DIM })
         v.space()
-        if s.view.freed > 0 { drain.look.text(mut v, "f", "Liberado ${drain.text.size(s.view.freed)}", 11.5, drain.look.REGULAR, drain.look.DIM) }
+        if s.view.freed > 0 { drain.look.text(mut v, "f", "${l.t("Freed", "Liberado")} ${drain.text.size(l, s.view.freed)}", 11.5, drain.look.REGULAR, drain.look.DIM) }
     }
     v.on_click(.Go(.Held))
-    v.describe_label("Abrir la cuarentena")
+    v.describe_label(l.t("Open the quarantine", "Abrir la cuarentena"))
 }
 
-/// Cifra grande con la unidad más chica.
-priv fn big(mut v: ui.View<drain.app.Msg>, bytes: u64) {
-    let (n, unit) = drain.text.parts(bytes)
+/// Large figure with a smaller unit.
+pub fn big(l: drain.lang.Lang, mut v: ui.View<drain.app.Msg>, bytes: u64) {
+    let (n, unit) = drain.text.parts(l, bytes)
     v.row("big", ui.Box { w: .Hug, align: .Baseline, gap: 7.0 }) { mut v =>
         let a = v.style(ui.Style { font: ui.Font { size_pt: 42.0, face: drain.look.SEMI, explicit_face: true, tabular_digits: true, letter_spacing: -1.6 }, color: .Some(drain.look.rgb(drain.look.TEXT)) })
         let b = v.style(ui.Style { font: ui.Font { size_pt: 23.0, face: drain.look.SEMI, explicit_face: true, letter_spacing: -0.5 }, color: .Some(drain.look.rgb(drain.look.TEXT)) })
@@ -136,138 +152,161 @@ priv fn big(mut v: ui.View<drain.app.Msg>, bytes: u64) {
 }
 
 priv fn figure(s: drain.app.State, r: drain.engine.Results, mut v: ui.View<drain.app.Msg>) {
-    drain.look.gap(mut v, "gf", 12.0)
+    let l = s.lang()
+    drain.look.gap(mut v, "gf", 8.0)
     v.row("fig", ui.Box { align: .Center }) { mut v =>
-        big(mut v, r.reviewable)
+        big(l, mut v, s.cleanable)
         v.space()
-        v.col("var", ui.Box { w: .Hug, align: .End, gap: 1.0 }) { mut v => variation(r, mut v) }
+        v.col("var", ui.Box { w: .Hug, align: .End, gap: 1.0 }) { mut v => variation(l, r, mut v) }
     }
-    let where = if r.projects == 0 { "Para revisar" } else { "Para revisar en ${drain.text.plural(r.projects, "proyecto", "proyectos")}" }
-    let trouble = if r.stale_scope { "Cambiaste las carpetas. Conviene analizar de nuevo." }
-        else if r.scan.error_count > 0 { "$where · ${drain.text.plural(r.scan.error_count, "carpeta sin leer", "carpetas sin leer")}" }
-        else { where }
-    if r.scan.error_count > 0 && !r.stale_scope {
-        // Lleva a Ajustes, donde está qué carpeta fue y por qué.
-        let st = v.style(drain.look.press(v.scope_id().child("sub"), 5.0))
-        v.row("sub", ui.Box { w: .Hug, style: st }) { mut v => drain.look.text(mut v, "t", trouble, 12.0, drain.look.REGULAR, drain.look.AMBER) }
-        v.on_click(.Go(.Settings))
-        v.describe_label("$trouble. Ver cuáles")
-    } else { drain.look.text(mut v, "sub", trouble, 12.0, drain.look.REGULAR, if r.stale_scope { drain.look.AMBER } else { drain.look.SOFT }) }
-    if s.scanning {
-        let what = if s.progress.checking { "Comprobando cachés" } else { "${drain.text.count(s.progress.files)} archivos · ${drain.text.count(s.progress.dirs)} carpetas" }
-        drain.look.text(mut v, "prog", what, 11.5, drain.look.REGULAR, drain.look.DIM)
+    let what = if s.tool.is_empty() { "" } else { " ${l.t("from", "de")} ${s.tool}" }
+    let where = if s.drive.is_empty() { "" } else { " ${l.t("on", "en")} ${s.drive}" }
+    let sub = if s.cleanable == 0 { "${l.t("Nothing to clean", "No hay nada para limpiar")}$what$where" }
+        else { "${l.t("can be cleaned", "se pueden limpiar")}$what$where · ${drain.view_list.places(l, s.places)}" }
+    v.row("under", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        drain.look.text(mut v, "sub", sub, 12.0, drain.look.REGULAR, drain.look.SOFT)
+        v.space()
+        if r.stale_scope { drain.look.text(mut v, "stale", l.t("Scan again to update", "Conviene buscar de nuevo"), 11.5, drain.look.REGULAR, drain.look.AMBER) }
+        else if r.scan.error_count > 0 {
+            // Leads to Settings, which shows which folder it was and why.
+            let st = v.style(ui.Style { pad: ui.Insets.xy(5.0, 1.0), ..drain.look.press(v.scope_id().child("miss"), 5.0) })
+            v.row("miss", ui.Box { w: .Hug, style: st }) { mut v => drain.look.text(mut v, "t", "${drain.text.folders(l, r.scan.error_count)} ${l.t("not read", "sin leer")}", 11.5, drain.look.REGULAR, drain.look.AMBER) }
+            v.on_click(.Go(.Settings))
+            v.describe_label(l.t("See the folders that could not be read", "Ver las carpetas que no se pudieron leer"))
+        }
     }
 }
 
-/// Variación con su intervalo real. Sin una medición comparable no se inventa ninguna.
-priv fn variation(r: drain.engine.Results, mut v: ui.View<drain.app.Msg>) {
+/// Variation of everything measured, with its real interval. Without a comparable scan none is made up.
+priv fn variation(l: drain.lang.Lang, r: drain.engine.Results, mut v: ui.View<drain.app.Msg>) {
     if r.delta is .Some(d) {
-        let span = drain.text.span(d.until - d.since)
-        if d.bytes == 0 { drain.look.text(mut v, "a", "Sin cambios en $span", 12.0, drain.look.REGULAR, drain.look.DIM) }
+        let span = "${l.t("in", "en")} ${drain.text.span(l, d.until - d.since)}"
+        if d.bytes == 0 { drain.look.text(mut v, "a", "${l.t("No change", "Sin cambios")} $span", 12.0, drain.look.REGULAR, drain.look.DIM) }
         else {
             let up = d.bytes > 0
-            let n = drain.text.size((if up { d.bytes } else { 0 - d.bytes }).to_u64())
-            drain.look.text(mut v, "a", "${if up { "↑" } else { "↓" }} $n en $span", 12.0, drain.look.SEMI, if up { 0xFF9B7D } else { drain.look.SOFT })
+            let n = drain.text.size(l, (if up { d.bytes } else { 0 - d.bytes }).to_u64())
+            drain.look.text(mut v, "a", "${if up { "↑" } else { "↓" }} $n $span", 12.0, drain.look.SEMI, if up { 0xFF9B7D } else { drain.look.SOFT })
         }
         return
     }
-    let why = match r.no_delta { .First => "Primera medición", .Scope => "Nueva base para comparar", .Partial => "Análisis parcial", .Nothing => "" }
+    let why = match r.no_delta { .First => l.t("First scan", "Primera medición"), .Scope => l.t("New baseline", "Nueva base para comparar"), .Partial => l.t("Partial scan", "Medición parcial"), .Nothing => "" }
     drain.look.text(mut v, "a", why, 12.0, drain.look.REGULAR, drain.look.DIM)
 }
 
-priv fn bar(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
-    drain.look.gap(mut v, "gb", 13.0)
-    let total: u64 = 0
-    let parts: u64 = 0
-    for g in s.groups { total += g.bytes; if g.bytes > 0 { parts += 1 } }
-    let st = v.style(ui.Style { radius: 3.5, clip_children: true, bg: if parts == 0 { .Some(drain.look.wash(0xFFFFFF, 0.1)) } else { .None } })
-    v.row("bar", ui.Box { h: drain.look.fixed(7.0), gap: 3.0, style: st }) { mut v =>
-        if parts > 0 {
-            // Cada parte tiene un mínimo visible y el resto se reparte según el tamaño.
-            let room = drain.look.IN - 3.0 * (parts - 1).to_f32() - 6.0 * parts.to_f32()
-            for i in 0..3u64 {
-                if s.groups[i].bytes == 0 { continue }
-                let w = 6.0 + room * (s.groups[i].bytes.to_f64() / total.to_f64()).to_f32()
-                let c: drain.rules.Category = if i == 0 { .Builds } else if i == 1 { .Agents } else { .Deps }
-                let part = v.style(ui.Style { radius: 2.0, bg: .Some(drain.look.rgb(drain.look.tint(c))) })
-                v.rect("s$i", ui.Box { w: drain.look.fixed(w), h: .Fill, style: part })
+/// One box per drive with what is free. Clicking it filters the list.
+priv fn drives(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
+    if s.view.drives.is_empty() { return }
+    let l = s.lang()
+    drain.look.gap(mut v, "gd", 10.0)
+    let n = std.num.min(s.view.drives.len(), 4)
+    let w = (drain.look.IN - 6.0 * (n - 1).to_f32()) / n.to_f32()
+    v.row("drives", ui.Box { gap: 6.0 }) { mut v =>
+        for i in 0..n {
+            let d = s.view.drives[i]
+            let on = s.drive == d.name
+            let base = drain.look.press(v.scope_id().child(d.name), 9.0, .Some(drain.look.wash(0xFFFFFF, if on { 0.17 } else { 0.05 })))
+            let st = v.style(ui.Style { pad: ui.Insets.xy(9.0, 7.0), ..base })
+            let used = if d.total == 0 { 0.0 } else { 1.0 - (d.free.to_f64() / d.total.to_f64()).to_f32() }
+            // Less than a tenth free is too little for Windows.
+            let color = if used > 0.9 { drain.look.HOT } else if used > 0.75 { drain.look.AMBER } else { drain.look.LAVENDER }
+            v.col(d.name, ui.Box { w: drain.look.fixed(w), gap: 5.0, style: st }) { mut v =>
+                let left = drain.look.middle(mut v, if n > 3 { "${d.name} ${drain.text.size(l, d.free)}" } else { "${d.name} ${drain.text.size(l, d.free)} ${l.t("free", "libres")}" }, 11.5, drain.look.MEDIUM, w - 20.0)
+                drain.look.text(mut v, "t", left, 11.5, drain.look.MEDIUM, if on { drain.look.TEXT } else { drain.look.SOFT })
+                v.stack("bar", ui.Box { h: drain.look.fixed(4.0) }) { mut v =>
+                    let track = v.style(ui.Style { radius: 2.0, bg: .Some(drain.look.wash(0xFFFFFF, 0.16)) })
+                    v.rect("t", ui.Box { w: .Fill, h: .Fill, style: track })
+                    let fill = v.style(ui.Style { radius: 2.0, bg: .Some(drain.look.rgb(color)) })
+                    v.rect("f", ui.Box { w: drain.look.fixed((w - 20.0) * used), h: .Fill, style: fill })
+                }
+                v.decorative()
             }
+            v.on_click(.Drive(d.name.clone()))
+            v.describe_switch(on)
+            v.describe_label("${l.t("Show only drive", "Ver solo el disco")} ${d.name}, ${drain.text.size(l, d.free)} ${l.t("free of", "libres de")} ${drain.text.size(l, d.total)}")
         }
     }
-    v.decorative()
-    drain.look.gap(mut v, "gc", 9.0)
 }
 
-priv fn group(s: drain.app.State, mut v: ui.View<drain.app.Msg>, c: drain.rules.Category, title: str) {
-    let g = s.group(c)
-    let on = s.category == c
-    let color = drain.look.tint(c)
-    let base = drain.look.press(v.scope_id().child(title), 9.0, if on { .Some(drain.look.wash(0xFFFFFF, 0.075)) } else { .None })
-    let st = v.style(ui.Style { pad: ui.Insets.xy(6.0, 0.0), transition: .Curve(motion.LEAD.enter), ..base })
-    v.row(title, ui.Box { h: drain.look.fixed(55.0), align: .Center, gap: 10.0, style: st }) { mut v =>
-        let chip = v.style(ui.Style { radius: 9.0, bg: .Some(drain.look.wash(color, 0.34)) })
-        v.col("ico", ui.Box { w: drain.look.fixed(30.0), h: drain.look.fixed(30.0), align: .Center, justify: .Center, style: chip }) { mut v =>
-            drain.look.icon(mut v, "i", drain.look.icon_of(c), 17.0, color)
+priv fn tabs(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
+    let l = s.lang()
+    drain.look.gap(mut v, "gt", 10.0)
+    v.row("tabs", ui.Box { gap: 3.0, align: .Center }) { mut v =>
+        tab(s, mut v, .Clean, l.t("To clean", "Para limpiar"))
+        tab(s, mut v, .Grown, l.t("Grew", "Creció"))
+        tab(s, mut v, .All, l.t("All", "Todo"))
+        v.space()
+        let st = v.style(ui.Style { pad: ui.Insets.xy(9.0, 0.0), ..drain.look.press(v.scope_id().child("tool"), 8.0, if s.tools_open { .Some(drain.look.wash(0xFFFFFF, 0.12)) } else { .None }) })
+        v.row("tool", ui.Box { w: .Hug, h: drain.look.fixed(28.0), align: .Center, gap: 5.0, style: st }) { mut v =>
+            drain.look.text(mut v, "t", if s.tool.is_empty() { l.t("Type", "Tipo") } else { s.tool.clone() }, 12.0, drain.look.MEDIUM, if s.tool.is_empty() { drain.look.DIM } else { drain.look.TEXT })
+            drain.look.icon(mut v, "i", if s.tools_open { .Up } else { .Down }, 10.0, drain.look.DIM)
         }
-        v.col("t", ui.Box { gap: 1.0 }) { mut v =>
-            drain.look.text(mut v, "a", title, 13.0, drain.look.MEDIUM, drain.look.TEXT)
-            let tools = if g.rows == 0 { "Nada para revisar" } else { g.tools.clone() }
-            let cut = drain.look.middle(mut v, tools, 11.5, drain.look.REGULAR, 206.0)
-            drain.look.text(mut v, "b", cut, 11.5, drain.look.REGULAR, drain.look.DIM)
-        }
-        drain.look.text(mut v, "n", drain.text.size(g.bytes), 13.0, drain.look.MEDIUM, if g.rows == 0 { drain.look.DIM } else { drain.look.TEXT })
-        drain.look.icon(mut v, "go", if on { .Down } else { .Right }, 12.0, if on { drain.look.TEXT } else { drain.look.DIM })
+        v.on_click(.OpenTools)
+        v.describe_label(l.t("Filter by type", "Filtrar por tipo"))
     }
-    v.on_click(.Category(c))
+    drain.look.gap(mut v, "gu", 7.0)
+}
+
+priv fn tab(s: drain.app.State, mut v: ui.View<drain.app.Msg>, which: drain.app.Tab, label: str) {
+    let on = s.tab == which
+    let base = drain.look.press(v.scope_id().child(label), 8.0, if on { .Some(drain.look.wash(0xFFFFFF, 0.12)) } else { .None })
+    let st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), ..base })
+    v.row(label, ui.Box { w: .Hug, h: drain.look.fixed(28.0), align: .Center, style: st }) { mut v =>
+        drain.look.text(mut v, "t", label, 12.0, drain.look.MEDIUM, if on { drain.look.TEXT } else { drain.look.DIM })
+    }
+    v.on_click(.Show(which))
     v.describe_radio(on)
-    v.describe_label("$title, ${drain.text.size(g.bytes)}")
+    v.describe_label(label)
 }
 
-pub fn growth(d: drain.engine.Delta) -> str {
-    let span = drain.text.span(d.until - d.since)
-    if d.is_new { "Apareció en $span." } else if d.bytes > 0 { "Creció ${drain.text.size(d.bytes.to_u64())} en $span." } else if d.bytes < 0 { "Bajó ${drain.text.size((0 - d.bytes).to_u64())} en $span." } else { "Sin cambios en $span." }
-}
-
-/// Qué conviene mirar primero en la categoría elegida.
-priv fn advice(s: drain.app.State, r: drain.engine.Results, mut v: ui.View<drain.app.Msg>) {
-    drain.look.gap(mut v, "ga", 11.0)
-    v.col("adv", ui.Box { gap: 4.0 }) { mut v =>
-        let g = s.group(s.category)
-        let .Some(i) = g.best else {
-            drain.look.text(mut v, "t", if r.rows.is_empty() { "No encontré nada para revisar" } else { "Nada para revisar en este grupo" }, 12.5, drain.look.SEMI, drain.look.TEXT)
-            drain.look.para(mut v, "p", if r.rows.is_empty() { "Las carpetas elegidas no tienen compilaciones, cachés ni dependencias que Drain reconozca." } else { "Lo protegido se mide igual y aparece en la lista." }, 12.0, drain.look.SOFT)
-            return
-        }
-        let row = r.rows[i]
-        let name = if row.e.project.is_empty() { row.e.tool.clone() } else { row.e.project.clone() }
-        let head = drain.look.middle(mut v, "$name · ${row.e.short} · ${drain.text.size(row.e.allocated)}", 12.5, drain.look.SEMI, drain.look.IN)
-        drain.look.text(mut v, "t", head, 12.5, drain.look.SEMI, drain.look.TEXT)
-        let f = row.e.kind.facts()
-        let grew = if row.delta is .Some(d) && d.bytes > 0 { "${growth(d)} " } else { "" }
-        let act = if row.e.movable { " Se puede mover a cuarentena." } else { "" }
-        drain.look.para(mut v, "p", "$grew${f.reason} ${f.cost}$act", 12.0, drain.look.SOFT)
+priv fn tools(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
+    let l = s.lang()
+    v.scroll("menu", ui.Box { h: .Fill, gap: 1.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+        option(mut v, "all", ui.ImageId.none(), l.t("All types", "Todos los tipos"), "", s.tool.is_empty(), .Tool(""))
+        for (t, bytes) in s.tools() { option(mut v, "t-$t", s.logo(t).big, t, drain.text.size(l, bytes), s.tool == t, .Tool(t.clone())) }
     }
-    v.describe_live_polite()
 }
 
-/// Todavía no hay ningún análisis terminado.
+priv fn option(mut v: ui.View<drain.app.Msg>, key: str, image: ui.ImageId, label: str, right: str, on: bool, move msg: drain.app.Msg) {
+    let base = drain.look.press(v.scope_id().child(key), 8.0, if on { .Some(drain.look.wash(0xFFFFFF, 0.12)) } else { .None })
+    let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), ..base })
+    v.row(key, ui.Box { h: drain.look.fixed(38.0), align: .Center, gap: 10.0, style: st }) { mut v =>
+        if key == "all" { drain.look.icon(mut v, "k", .Layers, drain.look.LOGO, drain.look.DIM) } else { drain.look.logo(mut v, "k", image, .Agents, drain.look.LOGO) }
+        drain.look.text(mut v, "t", label, 12.5, drain.look.MEDIUM, if on { drain.look.TEXT } else { drain.look.SOFT })
+        v.space()
+        drain.look.text(mut v, "n", right, 12.0, drain.look.REGULAR, drain.look.DIM)
+    }
+    v.on_click(move msg)
+    v.describe_radio(on)
+    v.describe_label(label)
+}
+
+pub fn growth(l: drain.lang.Lang, d: drain.engine.Delta) -> str {
+    let span = drain.text.span(l, d.until - d.since)
+    let n = drain.text.size(l, (if d.bytes < 0 { 0 - d.bytes } else { d.bytes }).to_u64())
+    if d.is_new { l.t("Appeared in $span.", "Apareció en $span.") }
+    else if d.bytes > 0 { l.t("Grew $n in $span.", "Creció $n en $span.") }
+    else if d.bytes < 0 { l.t("Shrank $n in $span.", "Bajó $n en $span.") }
+    else { l.t("No change in $span.", "Sin cambios en $span.") }
+}
+
+/// No scan has finished yet.
 priv fn first(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
+    let l = s.lang()
     v.col("first", ui.Box { h: .Fill, justify: .Center, gap: 8.0 }) { mut v =>
         if s.scanning {
-            big(mut v, s.progress.bytes)
-            drain.look.text(mut v, "a", if s.progress.checking { "Comprobando qué se puede mover" } else { "Midiendo tus carpetas" }, 13.0, drain.look.MEDIUM, drain.look.TEXT)
-            drain.look.text(mut v, "b", "${drain.text.count(s.progress.files)} archivos en ${drain.text.count(s.progress.dirs)} carpetas", 12.0, drain.look.REGULAR, drain.look.DIM)
+            if s.progress.finding { drain.look.text(mut v, "big", l.t("Looking for your projects", "Buscando tus proyectos"), 20.0, drain.look.SEMI, drain.look.TEXT) } else { big(l, mut v, s.progress.bytes) }
+            drain.look.text(mut v, "a", if s.progress.finding { l.t("On every drive of this PC", "En todos los discos de este equipo") } else if s.progress.checking { l.t("Checking what can be cleaned", "Comprobando qué se puede limpiar") } else { l.t("in builds, dependencies and agents", "en compilaciones, dependencias y agentes") }, 13.0, drain.look.MEDIUM, drain.look.TEXT)
+            if !s.progress.finding { drain.look.text(mut v, "b", "${drain.text.count(l, s.progress.files)} ${l.t("files in", "archivos en")} ${drain.text.folders(l, s.progress.dirs)}", 12.0, drain.look.REGULAR, drain.look.DIM) }
+            drain.look.gap(mut v, "g", 6.0)
+            drain.look.para(mut v, "c", l.t("The first time can take a few minutes. You can close this panel: Drain stays in the tray and tells you when it is done.", "La primera vez puede tardar unos minutos. Podés cerrar el panel: Drain sigue en la bandeja y te avisa cuando termina."), 12.0, drain.look.DIM)
         } else {
-            drain.look.text(mut v, "a", "Listo para la primera medición", 18.0, drain.look.SEMI, drain.look.TEXT)
-            drain.look.para(mut v, "b", "Drain va a medir ${drain.text.plural(s.view.roots.len(), "carpeta", "carpetas")}. Mira nombres, tamaños, fechas y el índice de Git. No lee el contenido de tus archivos ni mueve nada.", 12.5, drain.look.SOFT)
+            drain.look.text(mut v, "a", l.t("See what takes up space", "Ver qué ocupa espacio"), 20.0, drain.look.SEMI, drain.look.TEXT)
+            drain.look.para(mut v, "b", l.t("Drain looks for projects, dependencies and agents on your drives and shows what you can clean. It only reads names, sizes and dates. Nothing is deleted unless you choose it.", "Drain busca proyectos, dependencias y agentes en tus discos y te muestra qué podés limpiar. Solo mira nombres, tamaños y fechas. No borra nada sin que lo elijas."), 12.5, drain.look.SOFT)
         }
     }
     v.row("act", ui.Box { gap: 9.0 }) { mut v =>
-        if s.scanning { drain.look.button(mut v, "stop", if s.stopping { "Cancelando" } else { "Cancelar" }, if s.stopping { .Off } else { .Plain }, 0.0, .StopScan) }
-        else {
-            drain.look.button(mut v, "roots", "Carpetas", .Plain, 122.0, .Go(.Settings))
-            drain.look.button(mut v, "scan", "Analizar ahora", .Primary, 0.0, .Scan)
-        }
+        if s.scanning { drain.look.button(mut v, "stop", if s.stopping { l.t("Canceling", "Cancelando") } else { l.t("Cancel", "Cancelar") }, if s.stopping { .Off } else { .Plain }, 0.0, .StopScan) }
+        else { drain.look.button(mut v, "scan", l.t("Scan now", "Buscar ahora"), .Primary, 0.0, .Scan) }
     }
     foot(s, mut v)
 }
