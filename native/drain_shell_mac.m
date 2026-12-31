@@ -1,6 +1,7 @@
 // Menu bar icon, single instance and position of the panel on macOS. Same contract as
 // `drain_shell.c`: only system calls, it decides nothing.
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <UserNotifications/UserNotifications.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
@@ -227,20 +228,15 @@ int32_t drain_shell_place(int32_t *out, size_t n) {
     }
 }
 
-// Drain draws its own corners, so the window behind them has to be clear. Returns 1 if the panel
+// Drain draws its own corners, and `ui` puts a square backing behind them. Returns 1 if the panel
 // ended up in front.
 int32_t drain_shell_dress(void) {
     @autoreleasepool {
         for (NSWindow *w in NSApp.windows) {
             if (!w.isVisible || ![w.title isEqualToString:@"Drain"]) continue;
-            if (w.isOpaque) {
-                w.opaque = NO;
-                w.backgroundColor = NSColor.clearColor;
-                NSView *frame = w.contentView.superview ?: w.contentView;
-                frame.wantsLayer = YES;
-                frame.layer.cornerRadius = 18;
-                frame.layer.masksToBounds = YES;
-            }
+            CALayer *root = w.contentView.layer;
+            root.cornerRadius = 18;
+            root.masksToBounds = YES;
             [w invalidateShadow];
             if (!w.isKeyWindow) { [NSApp activateIgnoringOtherApps:YES]; [w makeKeyAndOrderFront:nil]; }
             return w.isKeyWindow ? 1 : 0;
