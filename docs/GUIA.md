@@ -57,7 +57,7 @@ Si borrás los datos con carpetas en cuarentena, las perdés.
 
 ## Probar sin riesgo
 
-`tools\demo.ps1` crea un perfil ficticio. Con `--home`, Drain no mira las carpetas de tu cuenta. Con `--data`, usa otro registro y otra instancia.
+`tools\demo.ps1` crea un perfil ficticio. Con `--home`, Drain no mira las carpetas de tu cuenta. Con `--data`, usa otro registro y otra instancia. El script necesita que tu equipo permita ejecutar scripts de PowerShell.
 
 ```powershell
 .\tools\demo.ps1 -Root D:\drain-demo

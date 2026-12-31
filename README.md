@@ -38,7 +38,7 @@ Every move checks the folder again by handle, right before acting: same volume, 
 
 ## Run it
 
-Download or build `drain.exe` and open it. It needs Windows 11 x64 and nothing else. There is no installer and no network access.
+[Build](#build-and-test) `drain.exe` and open it. It needs Windows 11 x64 and nothing else. There is no installer and no network access.
 
 The [guide](docs/GUIA.md) (in Spanish) covers exclusions, restoring, uninstalling and the current limits. To try Drain without pointing it at real folders:
 

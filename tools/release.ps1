@@ -20,6 +20,8 @@ Invoke-Blood build drain.main -o "$out/drain.exe"
 $version = [regex]::Match((Get-Content package.blood -Raw), 'version: "([^"]+)"').Groups[1].Value
 [IO.File]::WriteAllText("$PWD\$out\VERSION.txt", "Drain $version`nWindows 11 x64`n")
 Copy-Item docs\GUIA.md "$out\GUIA.md"
-$lines = foreach ($name in 'drain.exe', 'GUIA.md', 'VERSION.txt') { '{0}  {1}' -f (Get-FileHash "$out\$name" -Algorithm SHA256).Hash.ToLower(), $name }
+New-Item -ItemType Directory -Force "$out\tools" | Out-Null
+Copy-Item tools\demo.ps1 "$out\tools\demo.ps1"
+$lines = foreach ($name in 'drain.exe', 'GUIA.md', 'VERSION.txt', 'tools/demo.ps1') { '{0}  {1}' -f (Get-FileHash "$out\$name" -Algorithm SHA256).Hash.ToLower(), $name }
 [IO.File]::WriteAllText("$PWD\$out\SHA256SUMS.txt", ($lines -join "`n") + "`n")
 $lines
