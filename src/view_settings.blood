@@ -39,7 +39,7 @@ priv fn suggestion(s: drain.app.State, x: drain.engine.Suggestion, mut v: ui.Vie
 }
 
 priv fn section(mut v: ui.View<drain.app.Msg>, key: str, title: str) {
-    drain.look.gap(mut v, "$key-a", if key == "s1" { 10.0 } else { 14.0 })
+    drain.look.gap(mut v, "$key-a", if key == "s0" { 10.0 } else { 14.0 })
     v.row(key, ui.Box { pad: ui.Insets.xy(6.0, 0.0) }) { mut v => drain.look.text(mut v, "t", title, 11.5, drain.look.SEMI, drain.look.DIM); v.describe_heading() }
     drain.look.gap(mut v, "$key-b", 3.0)
 }
@@ -63,6 +63,19 @@ pub fn settings(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
     drain.look.rule(mut v, "l1")
     let set = s.view.settings
     v.scroll("all", ui.Box { h: .Fill }) { mut v =>
+        if s.view.results is .Some(r) && !r.scan.errors.is_empty() {
+            section(mut v, "s0", "No se pudieron leer")
+            for i in 0..r.scan.errors.len() {
+                let e = r.scan.errors[i]
+                v.col("err-$i", ui.Box { gap: 1.0, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
+                    drain.look.text(mut v, "a", e.message, 12.5, drain.look.MEDIUM, drain.look.AMBER)
+                    let cut = drain.look.middle(mut v, e.path, 11.5, drain.look.REGULAR, 340.0)
+                    drain.look.text(mut v, "b", cut, 11.5, drain.look.REGULAR, drain.look.DIM)
+                }
+            }
+            let more = r.scan.error_count - r.scan.errors.len()
+            if more > 0 { v.row("err-more", ui.Box { pad: ui.Insets.xy(6.0, 4.0) }) { mut v => drain.look.text(mut v, "a", "Y ${drain.text.count(more)} más.", 11.5, drain.look.REGULAR, drain.look.DIM) } }
+        }
         section(mut v, "s1", "Carpetas")
         for r in s.view.roots {
             v.col("root-${r.id}", ui.Box {}) { mut v =>

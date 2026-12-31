@@ -146,7 +146,13 @@ priv fn figure(s: drain.app.State, r: drain.engine.Results, mut v: ui.View<drain
     let trouble = if r.stale_scope { "Cambiaste las carpetas. Conviene analizar de nuevo." }
         else if r.scan.error_count > 0 { "$where · ${drain.text.plural(r.scan.error_count, "carpeta sin leer", "carpetas sin leer")}" }
         else { where }
-    drain.look.text(mut v, "sub", trouble, 12.0, drain.look.REGULAR, if r.stale_scope || r.scan.error_count > 0 { drain.look.AMBER } else { drain.look.SOFT })
+    if r.scan.error_count > 0 && !r.stale_scope {
+        // Lleva a Ajustes, donde está qué carpeta fue y por qué.
+        let st = v.style(drain.look.press(v.scope_id().child("sub"), 5.0))
+        v.row("sub", ui.Box { w: .Hug, style: st }) { mut v => drain.look.text(mut v, "t", trouble, 12.0, drain.look.REGULAR, drain.look.AMBER) }
+        v.on_click(.Go(.Settings))
+        v.describe_label("$trouble. Ver cuáles")
+    } else { drain.look.text(mut v, "sub", trouble, 12.0, drain.look.REGULAR, if r.stale_scope { drain.look.AMBER } else { drain.look.SOFT }) }
     if s.scanning {
         let what = if s.progress.checking { "Comprobando cachés" } else { "${drain.text.count(s.progress.files)} archivos · ${drain.text.count(s.progress.dirs)} carpetas" }
         drain.look.text(mut v, "prog", what, 11.5, drain.look.REGULAR, drain.look.DIM)

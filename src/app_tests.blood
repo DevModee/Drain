@@ -34,7 +34,7 @@ priv fn view() -> drain.engine.View {
         row("e", entry("", "C:\\casa\\.claude\\cache", .AgentCache, 120 * MB), 0)
         row("f", entry("tienda", "D:\\web\\tienda\\node_modules", .NodeModules, 800 * MB), 0 - 50 * MB.to_i64())
     ]
-    let scan = drain.store.ScanRow { id: 1, finished: 3_600_000, duration_ms: 900, status: .Complete, scope: "s", files: 60, dirs: 12, error_count: 0, errors: [], total: 3_725 * MB }
+    let scan = drain.store.ScanRow { id: 1, finished: 3_600_000, duration_ms: 900, status: .Complete, scope: "s", files: 60, dirs: 12, error_count: 12, errors: [drain.scan.Trouble { path: "C:\\dev\\vein\\target\\privado", message: "Sin permiso de lectura" }], total: 3_725 * MB }
     drain.engine.View {
         roots: [drain.scan.Root { id: 1, path: "C:\\dev", kind: .Folder, alias: "Trabajo", volume: 1, file_id: 1 }]
         exclusions: [drain.store.Exclusion { id: 1, path: "C:\\dev\\privado" }]
