@@ -259,6 +259,35 @@ priv fn consequences(l: drain.lang.Lang, items: Vec<drain.engine.Item>, mut v: u
     if packages > 0 { note(mut v, "n4", .Layers, drain.look.LAVENDER, l.t("npm downloads its packages again when it needs them.", "npm vuelve a descargar los paquetes cuando los necesita.")) }
 }
 
+const QUEUE: u64 = 4
+
+/// What is left, in order. The first one is being worked on, and each one goes away when it is done.
+priv fn queue(s: drain.app.State, p: drain.engine.Plan, mut v: ui.View<drain.app.Msg>) {
+    let l = s.lang()
+    let left: Vec<u64> = []
+    for i in 0..p.items.len() { if p.items[i].blocked.is_empty() { left.push(i) } }
+    let from = std.num.min(s.step.done, left.len())
+    let to = std.num.min(from + QUEUE, left.len())
+    v.col("queue", ui.Box { h: drain.look.fixed(QUEUE.to_f32() * 34.0 + 20.0) }) { mut v =>
+        for n in from..to {
+            let it = p.items[left[n]]
+            let now = n == from
+            let st = v.style(ui.Style { fade_enter: true, fade_exit: true, transition: .Curve(motion.LEAD.enter), radius: 8.0, bg: if now { .Some(drain.look.wash(0xFFFFFF, 0.06)) } else { .None }, pad: ui.Insets.xy(8.0, 0.0) })
+            v.row("q-${it.id}", ui.Box { h: drain.look.fixed(34.0), align: .Center, gap: 9.0, style: st }) { mut v =>
+                drain.look.logo(mut v, "k", s.logo(it.tool).small, it.kind.facts().category, drain.look.LOGO_SMALL)
+                let name = if it.project.is_empty() { it.tool.clone() } else { it.project.clone() }
+                let cut = drain.look.middle(mut v, "$name · ${l.say(it.kind.facts().title.to_owned())}", 12.0, drain.look.MEDIUM, 235.0)
+                drain.look.text(mut v, "n", cut, 12.0, drain.look.MEDIUM, if now { drain.look.TEXT } else { drain.look.DIM })
+                v.space()
+                drain.look.text(mut v, "s", drain.text.size(l, it.bytes), 12.0, drain.look.REGULAR, if now { drain.look.TEXT } else { drain.look.DIM })
+            }
+        }
+        let more = left.len() - to
+        if s.stopping { drain.look.text(mut v, "more", l.t("Stopping after this one", "Frena después de esta"), 11.5, drain.look.REGULAR, drain.look.AMBER) }
+        else if more > 0 { v.row("more", ui.Box { pad: ui.Insets.xy(8.0, 2.0) }) { mut v => drain.look.text(mut v, "t", l.t("and ${drain.text.folders(l, more)} more", "y ${drain.text.folders(l, more)} más"), 11.5, drain.look.REGULAR, drain.look.DIM) } }
+    }
+}
+
 /// The operation as it goes. The panel can close: the work does not depend on it.
 priv fn running(s: drain.app.State, p: drain.engine.Plan, mut v: ui.View<drain.app.Msg>) {
     let l = s.lang()
@@ -278,11 +307,11 @@ priv fn running(s: drain.app.State, p: drain.engine.Plan, mut v: ui.View<drain.a
         v.rect("f", ui.Box { w: drain.look.fixed(std.num.max(drain.look.IN * part, 6.0)), h: .Fill, style: fill })
     }
     v.decorative()
-    v.col("orb-box", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
-        drain.orb.draw(mut v, "orb", 58, 28, 8.5, drain.orb.Orb { ms: s.phase, files: 10_000, out: purge, gone: if purge { part } else { 0.0 } })
-        let name = drain.look.middle(mut v, if s.stopping { l.t("Stopping after ${s.step.name}", "Frenando después de ${s.step.name}") } else { s.step.name.clone() }, 13.0, drain.look.SEMI, 330.0)
-        drain.look.text(mut v, "n", name, 13.0, drain.look.SEMI, drain.look.TEXT)
+    v.col("orb-box", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        drain.orb.draw(mut v, "orb", 52, 24, 8.0, drain.orb.Orb { ms: s.phase, files: 10_000, out: purge, gone: if purge { part } else { 0.0 } })
     }
+    queue(s, p, mut v)
+    drain.look.gap(mut v, "g1", 8.0)
     drain.look.para(mut v, "bg", l.t("You can close this panel. Drain keeps going in the background and tells you when it is done.", "Podés cerrar este panel. Drain sigue en segundo plano y te avisa cuando termina."), 12.0, drain.look.DIM)
     drain.look.gap(mut v, "g2", 10.0)
     v.row("act", ui.Box { gap: 9.0 }) { mut v =>

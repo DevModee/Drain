@@ -97,8 +97,6 @@ pub struct Step {
     pub bytes: u64 = 0
     /// Folders already handled count here with the size they had in the review.
     pub passed: u64 = 0
-    /// Project it is working on.
-    pub name: str = ""
 }
 
 const STOPPED: str = "it was stopped before reaching it"
@@ -483,7 +481,6 @@ pub fn Engine.run_move(mut g: Engine, plan: str, now: i64, cancel: std.sync.Atom
     let step = Step { total: ids.len() }
     for id in ids {
         let e = g.entry(id)?
-        step.name = e.owner()
         progress(step.clone())
         step.done += 1
         step.passed += e.allocated
@@ -534,7 +531,6 @@ pub fn Engine.run_purge(mut g: Engine, plan: str, now: i64, cancel: std.sync.Ato
     let step = Step { total: ids.len() }
     for id in ids {
         let h = g.held(id)?
-        step.name = if h.project.is_empty() { h.tool.clone() } else { h.project.clone() }
         progress(step.clone())
         step.done += 1
         step.passed += h.print.allocated
