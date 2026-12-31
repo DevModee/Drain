@@ -1,57 +1,59 @@
-/// Cómo se escriben tamaños, fechas y cantidades.
+/// How sizes, dates and amounts are written in each language.
 namespace drain.text
 
-/// Número y unidad por separado: `("24,8", "GB")`.
-pub fn parts(bytes: u64) -> (str, str) {
+/// Number and unit apart: `("24.8", "GB")`.
+pub fn parts(l: drain.lang.Lang, bytes: u64) -> (str, str) {
     let units = ["B", "KB", "MB", "GB", "TB"]
-    let whole = bytes
-    let tenths: u64 = 0
     let u: u64 = 0
     let v = bytes.to_f64()
     while v >= 999.5 && u < 4 { v = v / 1024.0; u += 1 }
     if u == 0 { return ("$bytes", "B") }
-    // Un decimal solo cuando dice algo.
+    // A decimal only when it says something.
     let t = (v * 10.0 + 0.5).to_u64()
-    whole = t / 10
-    tenths = t % 10
-    if u >= 3 || whole < 10 { ("$whole,$tenths", units[u].clone()) } else { ("${(v + 0.5).to_u64()}", units[u].clone()) }
+    if u < 3 && t >= 100 { return ("${(v + 0.5).to_u64()}", units[u].clone()) }
+    ("${t / 10}${l.t(".", ",")}${t % 10}", units[u].clone())
 }
 
-pub fn size(bytes: u64) -> str {
-    let (n, u) = parts(bytes)
+pub fn size(l: drain.lang.Lang, bytes: u64) -> str {
+    let (n, u) = parts(l, bytes)
     "$n $u"
 }
 
-/// `+1,2 GB` o `−300 MB`.
-pub fn change(bytes: i64) -> str { if bytes < 0 { "−${size((0 - bytes).to_u64())}" } else { "+${size(bytes.to_u64())}" } }
+/// `+1.2 GB` or `−300 MB`.
+pub fn change(l: drain.lang.Lang, bytes: i64) -> str { if bytes < 0 { "−${size(l, (0 - bytes).to_u64())}" } else { "+${size(l, bytes.to_u64())}" } }
 
-pub fn count(n: u64) -> str {
+pub fn count(l: drain.lang.Lang, n: u64) -> str {
     let s = "$n"
     let out = ""
     for i in 0..s.len() {
-        if i > 0 && (s.len() - i) % 3 == 0 { out.push(".") }
+        if i > 0 && (s.len() - i) % 3 == 0 { out.push(l.t(",", ".")) }
         out.push(s[i..i + 1])
     }
     out
 }
 
-pub fn plural(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "${count(n)} $many" } }
+/// `1 folder`, `12 folders`. The words come already in the language.
+pub fn plural(l: drain.lang.Lang, n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "${count(l, n)} $many" } }
 
-/// Tiempo transcurrido, para decir qué tan viejo es un dato.
-pub fn ago(ms: i64) -> str {
+/// `6 folders`, the most used one.
+pub fn folders(l: drain.lang.Lang, n: u64) -> str { plural(l, n, l.t("folder", "carpeta"), l.t("folders", "carpetas")) }
+
+/// How old something is.
+pub fn ago(l: drain.lang.Lang, ms: i64) -> str {
     let m = ms / 60_000
-    if m < 1 { "recién" }
-    else if m < 60 { "hace $m min" }
-    else if m < 1440 { "hace ${m / 60} h" }
-    else if m < 2880 { "ayer" }
-    else { "hace ${m / 1440} días" }
+    if m < 1 { l.t("just now", "recién") }
+    else if m < 60 { l.t("$m min ago", "hace $m min") }
+    else if m < 1440 { l.t("${m / 60} h ago", "hace ${m / 60} h") }
+    else if m < 2880 { l.t("yesterday", "ayer") }
+    else if m < 86_400 { l.t("${m / 1440} days ago", "hace ${m / 1440} días") }
+    else { l.t("${m / 43_200} months ago", "hace ${m / 43_200} meses") }
 }
 
-/// Intervalo real entre dos mediciones.
-pub fn span(ms: i64) -> str {
+/// Real interval between two scans.
+pub fn span(l: drain.lang.Lang, ms: i64) -> str {
     let m = ms / 60_000
-    if m < 1 { "menos de 1 min" }
+    if m < 1 { l.t("less than 1 min", "menos de 1 min") }
     else if m < 60 { "$m min" }
     else if m < 1440 { "${m / 60} h" }
-    else { plural((m / 1440).to_u64(), "día", "días") }
+    else { plural(l, (m / 1440).to_u64(), l.t("day", "día"), l.t("days", "días")) }
 }

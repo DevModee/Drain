@@ -1,6 +1,6 @@
 namespace drain.quarantine.tests
 
-test "circuito completo: mover, reiniciar y restaurar exacto" {
+test "full circuit: move, restart and restore exactly" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
@@ -9,7 +9,7 @@ test "circuito completo: mover, reiniciar y restaurar exacto" {
         let before = drain.fixture.snapshot("$r\\dev")?
         let g = drain.fixture.engine(r)?
         let id = drain.fixture.row(g, .CargoIncremental)
-        // Revisar y cancelar no cambia nada.
+        // Reviewing and canceling changes nothing.
         let first = g.plan_move([id.clone()], drain.fixture.now())?
         assert first.count == 1 && first.bytes > 300_000
         assert drain.fixture.snapshot("$r\\dev")? == before
@@ -20,14 +20,14 @@ test "circuito completo: mover, reiniciar y restaurar exacto" {
         assert drain.os.gone(drain.fixture.incremental("$r\\dev\\vein"))
         assert !drain.os.gone("$r\\dev\\vein\\target\\debug\\app.exe")
         let v = g.view()
-        // Mover a cuarentena no libera espacio.
+        // Moving to quarantine frees no space.
         assert v.held_bytes == first.bytes && v.freed == 0
         assert drain.fixture.row(g, .CargoIncremental) == ""
-        // La confirmación sirve una sola vez.
+        // The confirmation works only once.
         let again = try { let _ = g.run_move(p.id, drain.fixture.now())?; true } catch { drain.store.Problem { .. } => false }
         assert !again
 
-        // Otro proceso: se abre todo de nuevo desde el disco.
+        // Another process: everything is opened again from the disk.
         let h = drain.engine.open(drain.fixture.config(r))?
         let held = h.view().held
         assert held.len() == 1 && held[0].state == .Quarantined
@@ -41,7 +41,7 @@ test "circuito completo: mover, reiniciar y restaurar exacto" {
     }
 }
 
-test "selección vacía, ID inventado, plan vencido y plan ajeno" {
+test "empty selection, invented ID, expired plan and somebody else's plan" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
@@ -63,12 +63,12 @@ test "selección vacía, ID inventado, plan vencido y plan ajeno" {
         assert !late
         let wrong = try { let _ = g.run_purge(p.id, now)?; true } catch { drain.store.Problem { .. } => false }
         assert !wrong
-        // Un ID de un análisis anterior ya no sirve.
+        // An ID from an earlier scan no longer works.
         drain.fixture.measure(mut g)?
         let stale = try { let _ = g.plan_move([old], now)?; true } catch { drain.store.Problem { .. } => false }
         assert !stale
         assert drain.fixture.snapshot("$r\\dev")? == before
-        // Una confirmación de vaciado no sirve para mover.
+        // A confirmation to delete does not work to move.
         assert drain.fixture.move_all(mut g)?.done.len() == 1
         let q = g.plan_purge([g.view().held[0].id.clone()], now)?
         let cross = try { let _ = g.run_move(q.id, now)?; true } catch { drain.store.Problem { .. } => false }
@@ -76,24 +76,24 @@ test "selección vacía, ID inventado, plan vencido y plan ajeno" {
     }
 }
 
-test "un candidato que cambió después del análisis se omite" {
+test "a candidate that changed after the scan is skipped" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
         drain.fixture.cargo("$r\\dev\\vein", 100_000)?
         let g = drain.fixture.engine(r)?
-        let p = g.plan_move(drain.fixture.movable(g), drain.fixture.now())?
+        let p = g.plan_move(drain.fixture.caches(g), drain.fixture.now())?
         drain.fixture.file("${drain.fixture.incremental("$r\\dev\\vein")}\\${drain.fixture.CRATE}\\${drain.fixture.SESSION}\\otro.o", 1_000)?
         let o = g.run_move(p.id, drain.fixture.now() + 60_000)?
         assert o.done.is_empty() && o.skipped.len() == 1
-        assert o.skipped[0].reason.contains("cambió")
+        assert o.skipped[0].blocked.contains("changed")
         assert !drain.os.gone(drain.fixture.incremental("$r\\dev\\vein"))
         assert g.view().held.is_empty() && drain.fixture.slots(r) == 0
     }
 }
 
-test "si el candidato pasa a ser una junction, el testigo queda intacto" {
+test "if the candidate becomes a junction, the witness stays intact" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
@@ -103,27 +103,27 @@ test "si el candidato pasa a ser una junction, el testigo queda intacto" {
         let before = drain.fixture.snapshot("$r\\testigo")?
         let g = drain.fixture.engine(r)?
         let cache = drain.fixture.incremental("$r\\dev\\vein")
-        // El candidato mismo.
-        let p = g.plan_move(drain.fixture.movable(g), drain.fixture.now())?
+        // The candidate itself.
+        let p = g.plan_move(drain.fixture.caches(g), drain.fixture.now())?
         std.sys.Fs.rename(cache, "$r\\apartada")?
         assert drain.fixture.command(["mklink", "/J", cache.clone(), drain.fixture.incremental("$r\\testigo")])
         let o = g.run_move(p.id, drain.fixture.now())?
         assert o.done.is_empty() && o.skipped.len() == 1
         assert drain.fixture.command(["rmdir", cache.clone()])
         std.sys.Fs.rename("$r\\apartada", cache)?
-        // Una carpeta de más arriba.
-        let q = g.plan_move(drain.fixture.movable(g), drain.fixture.now())?
+        // A folder further up.
+        let q = g.plan_move(drain.fixture.caches(g), drain.fixture.now())?
         assert q.count == 1
         std.sys.Fs.rename("$r\\dev\\vein\\target\\debug", "$r\\apartada")?
         assert drain.fixture.command(["mklink", "/J", "$r\\dev\\vein\\target\\debug", "$r\\testigo\\target\\debug"])
         let o2 = g.run_move(q.id, drain.fixture.now())?
-        assert o2.done.is_empty() && o2.skipped[0].reason.contains("enlace")
+        assert o2.done.is_empty() && o2.skipped[0].blocked.contains("link")
         assert drain.fixture.command(["rmdir", "$r\\dev\\vein\\target\\debug"])
         assert drain.fixture.snapshot("$r\\testigo")? == before
     }
 }
 
-test "archivos abiertos y bloqueos de Cargo impiden mover" {
+test "open files and Cargo locks prevent the move" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
@@ -134,17 +134,17 @@ test "archivos abiertos y bloqueos de Cargo impiden mover" {
         let busy = drain.os.open("$cache\\${drain.fixture.CRATE}\\${drain.fixture.SESSION}\\dep-graph.bin", .Look, true)?
         let o = drain.fixture.move_all(mut g)?
         drain.os.close(busy)
-        assert o.done.is_empty() && o.skipped[0].reason == "tiene archivos abiertos por otro programa"
+        assert o.done.is_empty() && o.skipped[0].blocked == "another program has its files open"
         assert !drain.os.gone(cache) && g.view().held.is_empty() && drain.fixture.slots(r) == 0
         let .Some(l) = drain.os.try_lock("$r\\dev\\vein\\target\\debug\\.cargo-lock")? else { assert false; return }
         let o2 = drain.fixture.move_all(mut g)?
         drain.os.close(l)
-        assert o2.skipped[0].reason == "Cargo la está usando ahora"
+        assert o2.skipped[0].blocked == "Cargo is using it right now"
         assert drain.fixture.move_all(mut g)?.done.len() == 1
     }
 }
 
-test "lo versionado en Git y lo excluido después del análisis no se mueven" {
+test "what Git tracks and what was hidden after the scan is not moved" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
@@ -154,16 +154,16 @@ test "lo versionado en Git y lo excluido después del análisis no se mueven" {
         assert drain.fixture.command(["git", "-C", "$r\\dev\\con-git", "init", "-q"])
         assert drain.fixture.command(["git", "-C", "$r\\dev\\con-git", "add", "-f", "target/debug/incremental"])
         let g = drain.fixture.engine(r)?
-        assert drain.fixture.movable(g).len() == 1
-        let p = g.plan_move(drain.fixture.movable(g), drain.fixture.now())?
+        assert drain.fixture.caches(g).len() == 1
+        let p = g.plan_move(drain.fixture.caches(g), drain.fixture.now())?
         g.exclude_path("$r\\dev\\otro")?
         let o = g.run_move(p.id, drain.fixture.now())?
-        assert o.done.is_empty() && o.skipped[0].reason == "está excluida"
+        assert o.done.is_empty() && o.skipped[0].blocked == "it is hidden"
         assert !drain.os.gone(drain.fixture.incremental("$r\\dev\\otro"))
     }
 }
 
-test "un conflicto conserva las dos versiones" {
+test "a conflict keeps both versions" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
@@ -187,7 +187,7 @@ test "un conflicto conserva las dos versiones" {
     }
 }
 
-test "restaurar recrea carpetas que faltan y no cruza enlaces" {
+test "restoring recreates missing folders and crosses no links" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
@@ -212,7 +212,7 @@ test "restaurar recrea carpetas que faltan y no cruza enlaces" {
     }
 }
 
-test "vaciar pide su propia confirmación y cuenta lo liberado" {
+test "deleting asks for its own confirmation and counts what was freed" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
@@ -232,13 +232,13 @@ test "vaciar pide su propia confirmación y cuenta lo liberado" {
         assert drain.os.gone(held[ix].dest)
         let again = try { let _ = g.run_purge(p.id, drain.fixture.now())?; true } catch { drain.store.Problem { .. } => false }
         assert !again
-        // El otro sigue disponible y el contador no cambia al restaurarlo.
+        // The other one stays available and the counter does not change when restoring it.
         assert g.restore(held[1 - ix].id, false)? is .Done { .. }
         assert g.view().freed == bytes
     }
 }
 
-test "una cuarentena alterada no se vacía" {
+test "an altered quarantine is not deleted" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
@@ -249,10 +249,10 @@ test "una cuarentena alterada no se vacía" {
         let h = g.view().held[0].clone()
         drain.fixture.file("${h.dest}\\agregado.txt", 100)?
         let p = g.plan_purge([h.id.clone()], drain.fixture.now())?
-        assert p.count == 0 && p.items[0].blocked.contains("cambió")
+        assert p.count == 0 && p.items[0].blocked.contains("changed")
         assert g.run_purge(p.id, drain.fixture.now())?.done.is_empty()
         assert !drain.os.gone("${h.dest}\\agregado.txt")
-        // Una carpeta distinta con el mismo nombre tampoco se toca.
+        // A different folder with the same name is not touched either.
         std.sys.Fs.rename(h.dest, "$r\\apartada")?
         drain.fixture.file("${h.dest}\\ajeno.txt", 100)?
         assert g.plan_purge([h.id.clone()], drain.fixture.now())?.count == 0
@@ -261,7 +261,7 @@ test "una cuarentena alterada no se vacía" {
     }
 }
 
-test "corte antes y después de mover" {
+test "interruption before and after moving" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let cuts: Vec<drain.quarantine.Fault> = [.AfterJournal, .AfterMove]
         for cut in cuts {
@@ -272,7 +272,7 @@ test "corte antes y después de mover" {
             let before = drain.fixture.snapshot("$r\\dev")?
             let g = drain.fixture.engine(r)?
             g.fault = cut
-            assert drain.fixture.move_all(mut g)?.skipped[0].reason == drain.quarantine.CUT
+            assert drain.fixture.move_all(mut g)?.skipped[0].blocked == drain.quarantine.CUT
             let h = drain.engine.open(drain.fixture.config(r))?
             assert h.view().notice != "" && h.view().freed == 0
             if cut == .AfterMove {
@@ -287,7 +287,7 @@ test "corte antes y después de mover" {
     }
 }
 
-test "corte durante la restauración" {
+test "interruption while restoring" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let cuts: Vec<(drain.quarantine.Fault, bool)> = [(.AfterRestoreJournal, false), (.AfterRestoreMove, false), (.AfterRestoreMove, true)]
         for (cut, aside) in cuts {
@@ -315,7 +315,7 @@ test "corte durante la restauración" {
     }
 }
 
-test "un vaciado cortado solo se puede terminar" {
+test "an interrupted deletion can only be finished" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
@@ -338,10 +338,10 @@ test "un vaciado cortado solo se puede terminar" {
     }
 }
 
-test "otro volumen usa su propia cuarentena" {
-    // Con DRAIN_PRUEBA_OTRO_DISCO apuntando a una carpeta descartable en otro disco NTFS.
+test "another volume uses its own quarantine" {
+    // With DRAIN_TEST_OTHER_DRIVE pointing to a disposable folder on another NTFS drive.
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
-        let other = std.sys.Env.var("DRAIN_PRUEBA_OTRO_DISCO") ?? ""
+        let other = std.sys.Env.var("DRAIN_TEST_OTHER_DRIVE") ?? ""
         if other.is_empty() { return }
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
@@ -359,5 +359,89 @@ test "otro volumen usa su propia cuarentena" {
         assert g.restore(g.view().held[0].id.clone(), false)? is .Done { .. }
         assert drain.fixture.snapshot("$out\\dev")? == before
         std.sys.Fs.remove_tree(out)?
+    }
+}
+
+test "full node_modules: clean, restore exactly, and free" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        drain.fixture.next("$r\\dev\\sitio")?
+        for i in 0..300u64 { drain.fixture.file("$r\\dev\\sitio\\node_modules\\@grupo\\p$i\\package.json", 5_000)? }
+        let before = drain.fixture.snapshot("$r\\dev")?
+        let g = drain.fixture.engine(r)?
+        let id = drain.fixture.row(g, .NodeModules)
+        let p = g.plan_move([id], drain.fixture.now())?
+        assert p.count == 1
+        let done = g.run_move(p.id, drain.fixture.now())?
+        assert done.done.len() == 1 && drain.os.gone("$r\\dev\\sitio\\node_modules")
+        // The result names the quarantine item: that is enough to free it right away.
+        assert g.restore(done.done[0].id, false)? is .Done { .. }
+        assert drain.fixture.snapshot("$r\\dev")? == before
+
+        drain.fixture.measure(mut g, 1000)?
+        let q = g.plan_move([drain.fixture.row(g, .NodeModules)], drain.fixture.now())?
+        let out = g.run_move(q.id, drain.fixture.now())?
+        let purge = g.plan_purge([out.done[0].id.clone()], drain.fixture.now())?
+        assert purge.count == 1
+        let freed = g.run_purge(purge.id, drain.fixture.now())?
+        assert freed.skipped.is_empty() && freed.bytes == p.bytes && g.view().freed == p.bytes && g.view().star
+        assert !drain.os.gone("$r\\dev\\sitio\\package.json") && drain.fixture.slots(r) == 0
+    }
+}
+
+test "node_modules that is not offered or is stopped" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        for n in ["ajena", "cambia", "enlace", "suelta", "versionada"] { drain.fixture.next("$r\\dev\\$n")? }
+        drain.fixture.file("$r\\dev\\ajena\\node_modules\\mis notas\\tesis.docx", 40_000)?
+        std.sys.Fs.remove("$r\\dev\\suelta\\package-lock.json")?
+        drain.fixture.cargo("$r\\testigo", 50_000)?
+        assert drain.fixture.command(["mklink", "/J", "$r\\dev\\enlace\\node_modules\\local", "$r\\testigo"])
+        assert drain.fixture.command(["git", "-C", "$r\\dev\\versionada", "init", "-q"])
+        assert drain.fixture.command(["git", "-C", "$r\\dev\\versionada", "add", "-f", "node_modules"])
+        let g = drain.fixture.engine(r)?
+        let .Some(v) = g.view().results else { assert false; return }
+        let seen: u64 = 0
+        for x in v.rows {
+            if x.e.kind != .NodeModules { continue }
+            seen += 1
+            if x.e.project == "enlace" { assert !x.e.movable && x.e.blocked.contains("links"); continue }
+            if x.e.project == "suelta" { assert !x.e.movable && x.e.blocked.contains("lockfile"); continue }
+            assert x.e.movable
+            if x.e.project == "cambia" { drain.fixture.file("$r\\dev\\cambia\\node_modules\\left-pad\\nuevo.js", 9_000)? }
+            let p = g.plan_move([x.id.clone()], drain.fixture.now())?
+            let why = p.items[0].blocked
+            assert p.count == 0 && why.contains(if x.e.project == "ajena" { "not installed packages" } else if x.e.project == "cambia" { "changed since" } else { "tracked by Git" })
+        }
+        assert seen == 5
+    }
+}
+
+test "Rust intermediates go away and the executables stay" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        let at = "$r\\dev\\vein"
+        drain.fixture.cargo(at, 100_000)?
+        drain.fixture.file("$at\\target\\debug\\build\\ring-1f2e3d4c5b6a7980\\out\\ring.lib", 40_000)?
+        // Cargo links the final executable to the one in deps: both names are the same file.
+        assert drain.fixture.command(["mklink", "/H", "$at\\target\\debug\\deps\\app-02f1a9c3d4e5b6a7.exe", "$at\\target\\debug\\app.exe"])
+        let g = drain.fixture.engine(r)?
+        let p = g.plan_move(drain.fixture.movable(g), drain.fixture.now())?
+        assert p.count == 3 && p.items.len() == 3
+        let done = g.run_move(p.id, drain.fixture.now())?
+        assert done.done.len() == 3
+        let ids: Vec<str> = []
+        for d in done.done { ids.push(d.id.clone()) }
+        let q = g.plan_purge(ids, drain.fixture.now())?
+        let freed = g.run_purge(q.id, drain.fixture.now())?
+        // The executable is still whole and its space does not count as freed.
+        assert freed.done.len() == 3 && std.sys.Fs.stat("$at\\target\\debug\\app.exe")?.len == 60_000
+        assert freed.bytes < 100_000 + 5_000 + 90_000 + 40_000 + 4 * 4096 && g.view().freed == freed.bytes
     }
 }

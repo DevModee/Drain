@@ -1,5 +1,5 @@
-/// Lo que la aplicación puede pedir. Recibe identificadores, nunca rutas de resultados.
-/// Lo usa un solo hilo, así que un análisis y una operación de archivos no pueden cruzarse.
+/// What the application can ask for. It takes identifiers, never paths of results.
+/// A single thread uses it, so a scan and a file operation cannot cross.
 namespace drain.engine
 
 const PLAN_MS: i64 = 600_000
@@ -11,12 +11,12 @@ pub struct Config {
     pub home: str = ""
     pub local: str = ""
     pub roaming: str = ""
-    /// Carpetas del sistema que nunca se tocan.
+    /// System folders that are never touched.
     pub system: Vec<str> = []
     pub volume_base: str = ""
-    /// Tiempo sin escrituras que se exige antes de mover una caché.
+    /// Time without writes required before moving a cache.
     pub quiet_ms: i64 = 600_000
-    /// Buscar carpetas `Dev` en cada unidad.
+    /// Look for projects on every local drive, besides `home`.
     pub drives: bool = true
 }
 
@@ -25,7 +25,7 @@ pub struct Delta {
     pub bytes: i64
     pub since: i64
     pub until: i64
-    /// No existía en la medición anterior.
+    /// It did not exist in the previous scan.
     pub is_new: bool
 }
 
@@ -38,49 +38,56 @@ pub struct Results {
     pub scan: drain.store.ScanRow
     pub rows: Vec<Row>
     pub reviewable: u64
+    /// What can be selected to clean.
+    pub cleanable: u64
     pub protected: u64
     pub projects: u64
     pub delta: Option<Delta>
     pub no_delta: NoDelta
-    /// Las carpetas elegidas cambiaron después de este análisis.
+    /// The folders changed after this scan.
     pub stale_scope: bool
 }
 
-pub struct Suggestion { pub id: str, pub kind: drain.rules.RootKind, pub label: str, pub path: str }
+/// A drive with folders Drain measures.
+pub struct Drive { pub name: str, pub free: u64, pub total: u64 }
+
+struct Known { kind: drain.rules.RootKind, alias: str, path: str }
 
 pub struct View {
     pub roots: Vec<drain.scan.Root> = []
     pub exclusions: Vec<drain.store.Exclusion> = []
-    pub suggestions: Vec<Suggestion> = []
+    pub drives: Vec<Drive> = []
     pub settings: drain.store.Settings = drain.store.Settings {}
     pub results: Option<Results> = .None
     pub held: Vec<drain.store.Held> = []
     pub held_bytes: u64 = 0
     pub freed: u64 = 0
     pub notice: str = ""
+    /// Drain already freed space and never asked for a star.
+    pub star: bool = false
 }
 
-pub struct PlanItem {
+/// A folder in a plan or in its result.
+pub struct Item {
     pub id: str
     pub kind: drain.rules.Kind
+    pub tool: str
     pub project: str
     pub short: str
     pub path: str
     pub bytes: u64
-    /// Si tiene motivo, no forma parte de la operación.
+    /// If it has a reason, it is not part of the operation.
     pub blocked: str
 }
 
 @derive(Copy, Eq, Show)
 pub enum PlanKind { Move, Purge }
 
-pub struct Plan { pub id: str, pub kind: PlanKind, pub items: Vec<PlanItem>, pub bytes: u64, pub count: u64 }
+pub struct Plan { pub id: str, pub kind: PlanKind, pub items: Vec<Item>, pub bytes: u64, pub count: u64 }
 
-pub struct Done { pub project: str, pub short: str, pub bytes: u64, pub reason: str }
+pub struct Report { pub kind: PlanKind, pub done: Vec<Item> = [], pub skipped: Vec<Item> = [], pub bytes: u64 = 0 }
 
-pub struct Report { pub kind: PlanKind, pub done: Vec<Done> = [], pub skipped: Vec<Done> = [], pub bytes: u64 = 0 }
-
-struct Pending { id: str, kind: PlanKind, ids: Vec<str>, created: i64 }
+struct Pending { id: str, kind: PlanKind, ids: Vec<str>, prints: Map<str, drain.tree.Print>, created: i64 }
 
 pub struct Engine {
     pub config: Config
@@ -88,7 +95,6 @@ pub struct Engine {
     pub fault: drain.quarantine.Fault = .None
     priv plan: Option<Pending> = .None
     priv notice: str = ""
-    priv found: Vec<Suggestion> = []
 }
 
 priv fn no(why: str) fails { drain.store.Problem } { fail drain.store.Problem { why: why.clone() } }
@@ -102,20 +108,20 @@ fn reviewable(entries: Vec<drain.scan.Entry>) -> u64 {
 }
 
 priv fn random_id() -> str needs { std.sys.Random } fails { drain.store.Problem } {
-    let b = std.sys.Random.bytes(16) catch { _ => { fail drain.store.Problem { why: "Windows no pudo generar un identificador." } } }
+    let b = std.sys.Random.bytes(16) catch { _ => { fail drain.store.Problem { why: "Windows could not create an identifier." } } }
     std.enc.hex_32(std.crypto.sha256(b))[0..32].clone()
 }
 
 pub fn open(config: Config) -> Engine needs { drain.os.Files, std.sys.Fs } fails { drain.store.Problem } {
     let c = config.clone()
     if drain.os.gone(c.data) {
-        if drain.os.parent(c.data) is .Some(up) { std.sys.Fs.make_dir_all(up) catch { std.sys.IoError { .. } => { fail drain.store.Problem { why: "No se pudo crear la carpeta de datos." } } } }
-        drain.os.make_dir(c.data, true) catch { f => { fail drain.store.Problem { why: "No se pudo crear la carpeta de datos (${f.text()})." } } }
+        if drain.os.parent(c.data) is .Some(up) { std.sys.Fs.make_dir_all(up) catch { std.sys.IoError { .. } => { fail drain.store.Problem { why: "Could not create the data folder." } } } }
+        drain.os.make_dir(c.data, true) catch { f => { fail drain.store.Problem { why: "Could not create the data folder (${f.text()})." } } }
     }
-    c.data = real_path(c.data, .Look) catch { f => { fail drain.store.Problem { why: "No se pudo abrir la carpeta de datos (${f.text()})." } } }
+    c.data = real_path(c.data, .Look) catch { f => { fail drain.store.Problem { why: "Could not open the data folder (${f.text()})." } } }
     let (store, notice) = drain.store.open(c.data)?
     let pending = drain.quarantine.recover(mut store)
-    if pending > 0 && notice.is_empty() { notice = "Drain se cerró en medio de una operación. Revisé la cuarentena y actualicé su estado." }
+    if pending > 0 && notice.is_empty() { notice = "Drain closed in the middle of an operation. The quarantine was checked and is up to date." }
     Engine { config: move c, store: move store, notice }
 }
 
@@ -135,7 +141,7 @@ priv fn Engine.scope(g: Engine) -> str {
     drain.os.sha(all)
 }
 
-// Orígenes
+// Folders to measure
 
 struct Folder { path: str, volume: u64, id: u64, names: Vec<str>, link: bool }
 
@@ -148,16 +154,17 @@ priv fn look(path: str) -> Folder needs { drain.os.Files } fails { drain.os.Fail
     Folder { path: drain.os.final_path(h)?, volume: i.volume, id: i.id, names, link: i.is_link() || !i.is_dir() }
 }
 
-pub fn Engine.add_root(mut g: Engine, path: str, kind: drain.rules.RootKind, alias: str = "") needs { drain.os.Files } fails { drain.store.Problem } {
-    let f = look(path) catch { f => { fail drain.store.Problem { why: "No se pudo abrir esa carpeta (${f.text()})." } } }
-    if f.link { no("Elegí una carpeta real, no un enlace.")? }
-    if f.path.starts_with("\\\\") { no("Las unidades de red no están soportadas.")? }
-    for a in g.config.system { if drain.os.within(f.path, a) { no("Esa carpeta es del sistema.")? } }
-    if drain.os.within(f.path, g.config.data) { no("Esa carpeta es de Drain.")? }
-    if !kind.looks_right(f.names) { no("Esa carpeta no parece un origen de ${kind.label()}.")? }
-    for r in g.store.state.roots { if r.volume == f.volume && r.file_id == f.id { no("Esa carpeta ya está en la lista.")? } }
+pub fn Engine.add_root(mut g: Engine, path: str, kind: drain.rules.RootKind, alias: str = "", auto: bool = false) needs { drain.os.Files } fails { drain.store.Problem } {
+    let f = look(path) catch { f => { fail drain.store.Problem { why: "Could not open that folder (${f.text()})." } } }
+    if f.link { no("Choose a real folder, not a link.")? }
+    if f.path.starts_with("\\\\") { no("Network drives are not supported.")? }
+    for a in g.config.system { if drain.os.within(f.path, a) { no("That folder belongs to Windows.")? } }
+    if drain.os.within(f.path, g.config.data) { no("That folder belongs to Drain.")? }
+    if !kind.looks_right(f.names) { no("That folder does not look like ${kind.label()}.")? }
+    for r in g.store.state.roots { if r.volume == f.volume && r.file_id == f.id { no("That folder is already on the list.")? } }
     let id = g.store.new_id()
-    g.store.state.roots.push(drain.scan.Root { id, path: f.path, kind, alias: clean_alias(alias), volume: f.volume, file_id: f.id })
+    g.store.state.roots.push(drain.scan.Root { id, path: f.path.clone(), kind, alias: clean_alias(alias), volume: f.volume, file_id: f.id, auto })
+    g.store.state.hidden.retain({ h => !drain.os.same(h, f.path) })
     g.store.save()?
 }
 
@@ -175,6 +182,7 @@ pub fn Engine.set_alias(mut g: Engine, id: u64, alias: str) needs { drain.os.Fil
 }
 
 pub fn Engine.remove_root(mut g: Engine, id: u64) needs { drain.os.Files } fails { drain.store.Problem } {
+    if g.root(id) is .Some(r) && r.auto { g.store.state.hidden.push(r.path.clone()) }
     g.store.state.roots.retain({ r => r.id != id })
     g.store.save()?
 }
@@ -187,7 +195,7 @@ priv fn Engine.exclude(mut g: Engine, path: str) needs { drain.os.Files } fails 
 }
 
 pub fn Engine.exclude_path(mut g: Engine, path: str) needs { drain.os.Files } fails { drain.store.Problem } {
-    let real = real_path(path, .Look) catch { f => { fail drain.store.Problem { why: "No se pudo abrir esa carpeta (${f.text()})." } } }
+    let real = real_path(path, .Look) catch { f => { fail drain.store.Problem { why: "Could not open that folder (${f.text()})." } } }
     g.exclude(real)?
 }
 
@@ -211,66 +219,63 @@ pub fn Engine.set_settings(mut g: Engine, s: drain.store.Settings) needs { drain
 
 pub fn Engine.dismiss_notice(mut g: Engine) { g.notice = "" }
 
-priv fn suggest(mut out: Vec<Suggestion>, kind: drain.rules.RootKind, label: str, path: str) { out.push(Suggestion { id: "", kind, label: label.clone(), path: path.clone() }) }
-
-/// Lugares conocidos. Solo se mira si existen y cómo se llaman las carpetas, nunca la configuración.
-priv fn Engine.candidates(g: Engine) -> Vec<Suggestion> needs { drain.os.Files } {
-    let out: Vec<Suggestion> = []
+/// Origins with a fixed place. It only checks whether they exist and how their folders are called, never the settings.
+priv fn Engine.known(g: Engine) -> Vec<Known> needs { drain.os.Files } {
+    let out: Vec<Known> = []
     let home = g.config.home.clone()
     if !home.is_empty() {
-        for n in ["Dev", "Projects", "source\\repos", "code"] { suggest(mut out, .Folder, "Proyectos", drain.os.join(home, n)) }
-        suggest(mut out, .T3, "T3 Code", "$home\\.t3\\worktrees")
-        suggest(mut out, .Claude, "Claude Code", "$home\\.claude")
-        suggest(mut out, .Codex, "Codex", "$home\\.codex")
+        out.push(Known { kind: .T3, alias: "", path: "$home\\.t3\\worktrees" })
+        out.push(Known { kind: .Claude, alias: "", path: "$home\\.claude" })
+        out.push(Known { kind: .Codex, alias: "", path: "$home\\.codex" })
         let base = "$home\\.t3\\userdata\\providers"
         let names = try { look(base)?.names } catch { drain.os.Fail { .. } => [] }
         for n in names {
-            suggest(mut out, .Claude, "Claude Code de T3 Code", "$base\\$n\\claude")
-            suggest(mut out, .Codex, "Codex de T3 Code", "$base\\$n\\codex")
+            out.push(Known { kind: .Claude, alias: "Claude Code in T3 Code", path: "$base\\$n\\claude" })
+            out.push(Known { kind: .Codex, alias: "Codex in T3 Code", path: "$base\\$n\\codex" })
         }
     }
-    if g.config.drives {
-        for d in ["C", "D", "E", "F", "G", "H"] { suggest(mut out, .Folder, "Proyectos", "$d:\\Dev") }
-    }
     if !g.config.local.is_empty() {
-        suggest(mut out, .Npm, "Caché de npm", "${g.config.local}\\npm-cache")
-        suggest(mut out, .Pnpm, "Almacén de pnpm", "${g.config.local}\\pnpm\\store")
-        suggest(mut out, .Pip, "Caché de pip", "${g.config.local}\\pip\\Cache")
+        out.push(Known { kind: .Npm, alias: "", path: "${g.config.local}\\npm-cache" })
+        out.push(Known { kind: .Pnpm, alias: "", path: "${g.config.local}\\pnpm\\store" })
+        out.push(Known { kind: .Pip, alias: "", path: "${g.config.local}\\pip\\Cache" })
     }
-    if !g.config.roaming.is_empty() { suggest(mut out, .Npm, "Caché de npm", "${g.config.roaming}\\npm-cache") }
+    if !g.config.roaming.is_empty() { out.push(Known { kind: .Npm, alias: "", path: "${g.config.roaming}\\npm-cache" }) }
     out
 }
 
-/// Busca carpetas para ofrecer. Ninguna se agrega sin que alguien la elija.
-pub fn Engine.look_around(mut g: Engine) needs { drain.os.Files } {
-    let seen: Set<(u64, u64)> = Set.new()
-    let found: Vec<Suggestion> = []
-    for r in g.store.state.roots { let _ = seen.insert((r.volume, r.file_id)) }
-    for c in g.candidates() {
-        let f = look(c.path) catch { drain.os.Fail { .. } => continue }
-        if f.link || !c.kind.looks_right(f.names) || !seen.insert((f.volume, f.id)) { continue }
-        found.push(Suggestion { id: drain.os.sha(std.text.lower(f.path))[0..16].clone(), kind: c.kind, label: c.label.clone(), path: f.path })
-    }
-    g.found = move found
+priv fn Engine.hides(g: Engine, path: str) -> bool {
+    for h in g.store.state.hidden { if drain.os.same(h, path) { return true } }
+    g.excluded(path)
 }
 
-pub fn Engine.accept(mut g: Engine, ids: Vec<str>) needs { drain.os.Files } fails { drain.store.Problem } {
-    for id in ids {
-        let at = for i in 0..g.found.len() { if g.found[i].id == id { break Option.Some(i) } } else { .None }
-        let .Some(i) = at else { no("Esa sugerencia ya no está disponible.")?; return }
-        let s = g.found[i].clone()
-        let alias = if s.kind is .Claude | .Codex && s.label != s.kind.label() { s.label } else { "" }
-        g.add_root(s.path, s.kind, alias)?
-        g.found.retain({ x => x.id != id })
+/// Adds what it finds on the drives and forgets what it had found and is gone.
+pub fn Engine.detect(mut g: Engine, cancel: std.sync.Atomic<u32>) needs { drain.os.Files } {
+    let lost: Vec<u64> = []
+    for r in g.store.state.roots { if r.auto && drain.os.gone(r.path) { lost.push(r.id) } }
+    for id in lost { g.store.state.roots.retain({ r => r.id != id }) }
+    let found = g.known()
+    let bases = if g.config.drives { drain.discover.drives() } else { [] }
+    if !g.config.home.is_empty() { bases.push(g.config.home.clone()) }
+    for path in drain.discover.folders(bases, cancel) {
+        let covered = for r in g.store.state.roots { if r.kind == .Folder && drain.os.within(path, r.path) { break true } } else { false }
+        if !covered { found.push(Known { kind: .Folder, alias: "", path: path.clone() }) }
+    }
+    for k in found {
+        if g.hides(k.path) || drain.os.gone(k.path) { continue }
+        // What is already listed, what belongs to others and what cannot be opened stays out.
+        g.add_root(k.path, k.kind, k.alias, true) catch { drain.store.Problem { .. } => continue }
     }
 }
 
-// Análisis
+// Scan
 
-/// Mide todas las carpetas elegidas. `false` si se canceló: el resultado anterior queda igual.
+/// Measures every folder on the list. `false` if canceled: the previous result stays the same.
 pub fn Engine.scan(mut g: Engine, cancel: std.sync.Atomic<u32>, now: i64, progress: (drain.scan.Progress) -> ()) -> bool needs { drain.os.Files, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { drain.store.Problem } {
-    if g.store.state.roots.is_empty() { no("Primero elegí al menos una carpeta.")? }
     let start = std.sys.Clock.now()
+    progress(drain.scan.Progress { finding: true })
+    g.detect(cancel)
+    if cancel.load(.Relaxed) != 0 { return false }
+    if g.store.state.roots.is_empty() { no("No projects found on the drives of this PC. You can add a folder in Settings.")? }
     let exclusions: Vec<str> = []
     for x in g.store.state.exclusions { exclusions.push(x.path.clone()) }
     let skip = g.config.system.clone()
@@ -288,11 +293,11 @@ pub fn Engine.scan(mut g: Engine, cancel: std.sync.Atomic<u32>, now: i64, progre
     true
 }
 
-/// Medición anterior con la que se compara, según la preferencia.
+/// Previous scan to compare with, according to the setting.
 priv fn Engine.baseline(g: Engine) -> Option<u64> {
     let scans = g.store.state.scans.view_of()
     if scans.len() < 2 { return .None }
-    // Margen de cuatro horas: el análisis diario no cae siempre a la misma hora.
+    // Four hours of slack: the daily scan does not always run at the same time.
     let age = match g.store.state.settings.compare { .Previous => 0, .Day => DAY_MS - DAY_MS / 6, .Week => 7 * DAY_MS - DAY_MS / 6 }
     let last: Option<u64> = .None
     for i in 1..scans.len() {
@@ -314,7 +319,7 @@ priv fn Engine.results(g: Engine) -> Option<Results> needs { std.sys.Fs } {
     let rows: Vec<Row> = []
     let shown: Vec<drain.scan.Entry> = []
     let projects: Set<str> = Set.new()
-    let protected: u64 = 0
+    let (protected, cleanable): (u64, u64) = (0, 0)
     for e in g.store.entries {
         if moved.contains(e.key) || g.excluded(e.path) || g.root(e.root_id) is .None { continue }
         let delta: Option<Delta> = .None
@@ -323,6 +328,7 @@ priv fn Engine.results(g: Engine) -> Option<Results> needs { std.sys.Fs } {
                 if was.ok { delta = .Some(Delta { bytes: e.allocated.to_i64() - was.bytes.to_i64(), since: b.finished, until: latest.finished, is_new: false }) }
             } else if b.status == .Complete { delta = .Some(Delta { bytes: e.allocated.to_i64(), since: b.finished, until: latest.finished, is_new: true }) }
         }
+        if e.movable { cleanable += e.allocated }
         if e.safety == .Protected { protected += e.allocated }
         else if !e.project.is_empty() { let _ = projects.insert(std.text.lower(e.project)) }
         shown.push(e.clone())
@@ -335,7 +341,7 @@ priv fn Engine.results(g: Engine) -> Option<Results> needs { std.sys.Fs } {
         if b.status == .Complete { delta = .Some(Delta { bytes: latest.total.to_i64() - b.total.to_i64(), since: b.finished, until: latest.finished, is_new: false }) } else { why = .Partial }
     } else { why = if g.store.state.scans.len() > 1 { .Scope } else { .First } }
     let stale = latest.scope != g.scope()
-    .Some(Results { scan: latest, rows, reviewable: reviewable(shown), protected, projects: projects.len(), delta, no_delta: why, stale_scope: stale })
+    .Some(Results { scan: latest, rows, reviewable: reviewable(shown), cleanable, protected, projects: projects.len(), delta, no_delta: why, stale_scope: stale })
 }
 
 priv fn Engine.excluded(g: Engine, path: str) -> bool {
@@ -348,7 +354,25 @@ priv fn Engine.root(g: Engine, id: u64) -> Option<drain.scan.Root> {
     .None
 }
 
-pub fn Engine.view(g: Engine) -> View needs { std.sys.Fs } {
+/// Drives where something was measured, with their space right now.
+priv fn Engine.drives(g: Engine) -> Vec<Drive> needs { drain.os.Files } {
+    let out: Vec<Drive> = []
+    for r in g.store.state.roots {
+        let name = std.text.ascii_upper_str(r.path[0..2].clone())
+        let known = for d in out { if d.name == name { break true } } else { false }
+        if known { continue }
+        if drain.os.space("$name\\") is .Some((free, total)) { out.push(Drive { name, free, total }) }
+    }
+    out.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    out
+}
+
+pub fn Engine.star_done(mut g: Engine) needs { drain.os.Files } fails { drain.store.Problem } {
+    g.store.state.star_asked = true
+    g.store.save()?
+}
+
+pub fn Engine.view(g: Engine) -> View needs { drain.os.Files, std.sys.Fs } {
     let held: Vec<drain.store.Held> = []
     let bytes: u64 = 0
     for h in g.store.held {
@@ -357,37 +381,38 @@ pub fn Engine.view(g: Engine) -> View needs { std.sys.Fs } {
     }
     held.sort_by { a, b => if a.created == b.created { b.print.allocated.cmp(a.print.allocated) } else { b.created.cmp(a.created) } }
     View {
-        roots: g.store.state.roots.clone(), exclusions: g.store.state.exclusions.clone(), suggestions: g.found.clone(), settings: g.store.state.settings
+        roots: g.store.state.roots.clone(), exclusions: g.store.state.exclusions.clone(), drives: g.drives(), settings: g.store.state.settings
         results: g.results(), held, held_bytes: bytes, freed: g.store.state.freed, notice: g.notice.clone()
+        star: g.store.state.freed > 0 && !g.store.state.star_asked
     }
 }
 
-/// Busca en el último análisis. Un ID viejo o inventado no sirve.
+/// Looks in the last scan. An old or invented ID is useless.
 priv fn Engine.entry(g: Engine, id: str) -> drain.scan.Entry fails { drain.store.Problem } {
     if !g.store.state.scans.is_empty() {
         let scan = g.store.state.scans[0].id
         for e in g.store.entries { if row_id(scan, e.key) == id { return e.clone() } }
     }
-    fail drain.store.Problem { why: "Ese resultado ya no está vigente. Volvé a analizar." }
+    fail drain.store.Problem { why: "That result is out of date. Scan again." }
 }
 
 pub fn Engine.row_path(g: Engine, id: str) -> str fails { drain.store.Problem } { g.entry(id)?.path }
 
 // Cuarentena
 
-/// Todo lo que tiene que cumplirse antes de mirar el contenido de la carpeta.
+/// Everything that has to hold before looking at the contents of the folder.
 priv fn Engine.allowed(g: Engine, e: drain.scan.Entry) -> drain.scan.Root needs { drain.os.Files } fails { drain.tree.Blocked } {
-    if !e.movable || !e.kind.movable() || e.safety != .Regenerable { fail drain.tree.Blocked { why: "solo tiene diagnóstico" } }
-    let .Some(root) = g.root(e.root_id) else { fail drain.tree.Blocked { why: "su carpeta ya no está entre las elegidas" } }
-    let (h, info) = drain.tree.open_exact(root.path, .Look, false) catch { b => { fail drain.tree.Blocked { why: "la carpeta elegida ${b.why}" } } }
+    if !e.movable || !e.kind.movable() || e.safety != .Regenerable { fail drain.tree.Blocked { why: "Drain only measures it" } }
+    let .Some(root) = g.root(e.root_id) else { fail drain.tree.Blocked { why: "its folder is no longer on the list" } }
+    let (h, info) = drain.tree.open_exact(root.path, .Look, false) catch { b => { fail drain.tree.Blocked { why: "the folder it was found in: ${b.why}" } } }
     drain.os.close(h)
-    if info.volume != root.volume || info.id != root.file_id { fail drain.tree.Blocked { why: "la carpeta elegida fue reemplazada" } }
-    if !drain.os.within(e.path, root.path) || drain.os.same(e.path, root.path) { fail drain.tree.Blocked { why: "quedó fuera de la carpeta elegida" } }
+    if info.volume != root.volume || info.id != root.file_id { fail drain.tree.Blocked { why: "the folder it was found in was replaced" } }
+    if !drain.os.within(e.path, root.path) || drain.os.same(e.path, root.path) { fail drain.tree.Blocked { why: "it is outside the folder it was found in" } }
     for x in g.store.state.exclusions {
-        if drain.os.within(e.path, x.path) || drain.os.within(x.path, e.path) { fail drain.tree.Blocked { why: "está excluida" } }
+        if drain.os.within(e.path, x.path) || drain.os.within(x.path, e.path) { fail drain.tree.Blocked { why: "it is hidden" } }
     }
-    for a in g.config.system { if drain.os.within(e.path, a) { fail drain.tree.Blocked { why: "es una zona protegida" } } }
-    if drain.os.within(e.path, g.config.data) { fail drain.tree.Blocked { why: "es una zona protegida" } }
+    for a in g.config.system { if drain.os.within(e.path, a) { fail drain.tree.Blocked { why: "it is a protected area" } } }
+    if drain.os.within(e.path, g.config.data) { fail drain.tree.Blocked { why: "it is a protected area" } }
     root
 }
 
@@ -398,47 +423,51 @@ priv fn unique(ids: Vec<str>) -> Vec<str> {
     out
 }
 
-priv fn Engine.keep_plan(mut g: Engine, kind: PlanKind, move items: Vec<PlanItem>, now: i64) -> Plan needs { std.sys.Random } fails { drain.store.Problem } {
+priv fn Engine.keep_plan(mut g: Engine, kind: PlanKind, move items: Vec<Item>, prints: Map<str, drain.tree.Print>, now: i64) -> Plan needs { std.sys.Random } fails { drain.store.Problem } {
     let p = Plan { id: random_id()?, kind, items: move items, bytes: 0, count: 0 }
     let ids: Vec<str> = []
     for i in p.items { if i.blocked.is_empty() { p.bytes += i.bytes; p.count += 1; ids.push(i.id.clone()) } }
-    g.plan = .Some(Pending { id: p.id.clone(), kind, ids, created: now })
+    g.plan = .Some(Pending { id: p.id.clone(), kind, ids, prints: prints.clone(), created: now })
     p
 }
 
-/// Consume el plan: cada confirmación sirve una sola vez.
-priv fn Engine.take_plan(mut g: Engine, id: str, kind: PlanKind, now: i64) -> Vec<str> fails { drain.store.Problem } {
+/// Consumes the plan: each confirmation works only once.
+priv fn Engine.take_plan(mut g: Engine, id: str, kind: PlanKind, now: i64) -> (Vec<str>, Map<str, drain.tree.Print>) fails { drain.store.Problem } {
     let ids: Vec<str> = []
+    let prints: Map<str, drain.tree.Print> = Map.new()
     let ok = false
-    if g.plan is .Some(p) { if p.id == id && p.kind == kind && now >= p.created && now - p.created < PLAN_MS { ids = p.ids.clone(); ok = true } }
-    if !ok { no("La confirmación venció. Revisá la lista de nuevo.")? }
+    if g.plan is .Some(p) { if p.id == id && p.kind == kind && now >= p.created && now - p.created < PLAN_MS { ids = p.ids.clone(); prints = p.prints.clone(); ok = true } }
+    if !ok { no("The confirmation expired. Review the list again.")? }
     g.plan = .None
-    ids
+    (ids, prints)
 }
 
 pub fn Engine.plan_move(mut g: Engine, ids: Vec<str>, now: i64) -> Plan needs { drain.os.Files, std.sys.Fs, std.sys.Random } fails { drain.store.Problem } {
-    if ids.is_empty() { no("No elegiste nada para mover.")? }
-    let items: Vec<PlanItem> = []
+    if ids.is_empty() { no("Nothing was selected to clean.")? }
+    let items: Vec<Item> = []
+    let prints: Map<str, drain.tree.Print> = Map.new()
     for id in unique(ids) {
         let e = g.entry(id)?
         let blocked = try {
             let _ = g.allowed(e)?
             let c = drain.tree.check(e.path, e.kind, g.config.quiet_ms, now, false)?
             drain.os.close(c.handle)
-            let equal = if e.print is .Some(p) { p == c.print } else { false }
-            if equal { "" } else { "cambió desde el análisis. Volvé a analizar" }
+            let equal = if e.print is .Some(p) { p.agrees(c.print) } else { false }
+            // The confirmation is compared with what was just checked.
+            if equal { prints.insert(id.clone(), c.print.clone()); "" } else { "it changed since the scan. Scan again" }
         } catch { drain.tree.Blocked { why } => why }
-        items.push(PlanItem { id: id.clone(), kind: e.kind, project: e.owner(), short: e.short, path: e.path, bytes: e.allocated, blocked })
+        items.push(Item { id: id.clone(), kind: e.kind, tool: e.tool.clone(), project: e.owner(), short: e.short, path: e.path, bytes: e.allocated, blocked })
     }
-    g.keep_plan(.Move, move items, now)?
+    g.keep_plan(.Move, move items, prints, now)?
 }
 
 pub fn Engine.run_move(mut g: Engine, plan: str, now: i64) -> Report needs { drain.os.Files, std.sys.Fs, std.sys.Random } fails { drain.store.Problem } {
-    let ids = g.take_plan(plan, .Move, now)?
+    let (ids, prints) = g.take_plan(plan, .Move, now)?
     let op = random_id()?
     let r = Report { kind: .Move }
     for id in ids {
         let e = g.entry(id)?
+        e.print = if prints.lookup(id) is .Some(p) { .Some(p) } else { .None }
         let slot = random_id()?
         let why = ""
         let bytes = e.allocated
@@ -447,10 +476,10 @@ pub fn Engine.run_move(mut g: Engine, plan: str, now: i64) -> Report needs { dra
             let bases = drain.quarantine.Bases { data: g.config.data.clone(), volume_base: g.config.volume_base.clone() }
             let h = drain.quarantine.hold(mut g.store, bases, e, root.path, op, slot, g.config.quiet_ms, now, g.fault)?
             bytes = h.print.allocated
-            if h.state != .Quarantined { why = if h.note.is_empty() { "no se pudo confirmar el movimiento" } else { h.note } }
+            if h.state != .Quarantined { why = if h.note.is_empty() { "the move could not be confirmed" } else { h.note } }
         } catch { drain.tree.Blocked { why: reason } => { why = reason } }
         let ok = why.is_empty()
-        let d = Done { project: e.owner(), short: e.short, bytes, reason: why }
+        let d = Item { id: slot, kind: e.kind, tool: e.tool.clone(), project: e.owner(), short: e.short, path: e.path, bytes, blocked: why }
         if ok { r.bytes += bytes; r.done.push(move d) } else { r.skipped.push(move d) }
     }
     r
@@ -458,43 +487,43 @@ pub fn Engine.run_move(mut g: Engine, plan: str, now: i64) -> Report needs { dra
 
 priv fn Engine.held(g: Engine, id: str) -> drain.store.Held fails { drain.store.Problem } {
     if g.store.find_held(id) is .Some(h) { return h }
-    fail drain.store.Problem { why: "Ese elemento no está en la cuarentena." }
+    fail drain.store.Problem { why: "That item is not in quarantine." }
 }
 
-/// Devuelve un elemento a su lugar. Con `aside`, al lado y con otro nombre.
+/// Puts an item back in its place. With `aside`, next to it and with another name.
 pub fn Engine.restore(mut g: Engine, id: str, aside: bool) -> drain.quarantine.Restored needs { drain.os.Files, std.sys.Fs } fails { drain.store.Problem } {
     let h = g.held(id)?
-    drain.quarantine.restore(mut g.store, mut h, aside, g.fault) catch { b => { fail drain.store.Problem { why: "No se restauró: ${b.why}." } } }
+    drain.quarantine.restore(mut g.store, mut h, aside, g.fault) catch { b => { fail drain.store.Problem { why: "Not restored: ${b.why}." } } }
 }
 
 pub fn Engine.plan_purge(mut g: Engine, ids: Vec<str>, now: i64) -> Plan needs { drain.os.Files, std.sys.Fs, std.sys.Random } fails { drain.store.Problem } {
-    if ids.is_empty() { no("No elegiste nada para vaciar.")? }
-    let items: Vec<PlanItem> = []
+    if ids.is_empty() { no("Nothing was selected to delete.")? }
+    let items: Vec<Item> = []
     for id in unique(ids) {
         let h = g.held(id)?
-        items.push(PlanItem { id: id.clone(), kind: h.kind, project: h.project.clone(), short: h.short.clone(), path: h.original.clone(), bytes: h.print.allocated, blocked: drain.quarantine.cannot_purge(h) })
+        items.push(Item { id: id.clone(), kind: h.kind, tool: h.tool.clone(), project: h.project.clone(), short: h.short.clone(), path: h.original.clone(), bytes: h.print.allocated, blocked: drain.quarantine.cannot_purge(h) })
     }
-    g.keep_plan(.Purge, move items, now)?
+    g.keep_plan(.Purge, move items, Map.new(), now)?
 }
 
 pub fn Engine.run_purge(mut g: Engine, plan: str, now: i64) -> Report needs { drain.os.Files, std.sys.Fs } fails { drain.store.Problem } {
-    let ids = g.take_plan(plan, .Purge, now)?
+    let (ids, _) = g.take_plan(plan, .Purge, now)?
     let r = Report { kind: .Purge }
     for id in ids {
         let h = g.held(id)?
-        let d = Done { project: h.project.clone(), short: h.short.clone(), bytes: 0, reason: "" }
+        let d = Item { id: id.clone(), kind: h.kind, tool: h.tool.clone(), project: h.project.clone(), short: h.short.clone(), path: h.original.clone(), bytes: 0, blocked: "" }
         try {
             d.bytes = drain.quarantine.purge(mut g.store, mut h, g.fault)?
-        } catch { drain.tree.Blocked { why } => { d.reason = why } }
+        } catch { drain.tree.Blocked { why } => { d.blocked = why } }
         r.bytes += d.bytes
-        if d.reason.is_empty() { r.done.push(move d) } else { r.skipped.push(move d) }
+        if d.blocked.is_empty() { r.done.push(move d) } else { r.skipped.push(move d) }
     }
     r
 }
 
 // Avisos
 
-/// Texto del aviso si el último análisis creció más que el umbral y hoy no hubo otro. Vacío si no corresponde.
+/// Text of the notice if the last scan grew past the threshold and there was no other today. Empty if it does not apply.
 pub fn Engine.growth_notice(mut g: Engine, now: i64) -> str needs { drain.os.Files, std.sys.Fs } fails { drain.store.Problem } {
     let s = g.store.state.settings
     if !s.notices || s.paused || (g.store.state.last_notice > 0 && now - g.store.state.last_notice < DAY_MS) { return "" }
@@ -506,15 +535,15 @@ pub fn Engine.growth_notice(mut g: Engine, now: i64) -> str needs { drain.os.Fil
     for row in r.rows {
         if row.delta is .Some(x) { if x.bytes > most {
             most = x.bytes
-            top = " Lo que más creció: ${if row.e.project.is_empty() { row.e.tool.clone() } else { row.e.project.clone() }}, ${row.e.short}."
+            top = "${s.lang.t(" Most of it: ", " Lo que más creció: ")}${if row.e.project.is_empty() { row.e.tool.clone() } else { row.e.project.clone() }}, ${s.lang.say(row.e.short)}."
         } }
     }
     g.store.state.last_notice = now
     g.store.save()?
-    "Creció ${drain.text.size(d.bytes.to_u64())}.$top"
+    "${s.lang.t("Grew", "Creció")} ${drain.text.size(s.lang, d.bytes.to_u64())}.$top"
 }
 
-/// Milisegundos hasta el próximo análisis diario, o `.None` si no corresponde.
+/// Milliseconds until the next daily scan, or `.None` if it does not apply.
 pub fn Engine.next_scan_in(g: Engine, now: i64) -> Option<i64> {
     let s = g.store.state
     if !s.settings.daily || s.settings.paused || s.roots.is_empty() { return .None }

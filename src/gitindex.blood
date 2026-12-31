@@ -1,25 +1,25 @@
-/// Lee la lista de rutas versionadas directo de `.git/index`.
-/// No ejecuta Git: un `git status` puede disparar `core.fsmonitor` o filtros del repositorio.
+/// Reads the list of tracked paths straight from `.git/index`.
+/// It does not run Git: a `git status` can trigger `core.fsmonitor` or filters of the repository.
 namespace drain.gitindex
 
 const MAX_INDEX: u64 = 536_870_912
 
-/// No se pudo descartar que haya contenido versionado.
+/// It could not be ruled out that there are tracked files.
 pub struct Doubt { pub why: str }
 
 priv fn exists(path: str) -> bool needs { drain.os.Files } { !drain.os.gone(path) }
 
-/// ¿Hay algo versionado dentro de `dir`?
+/// Is anything tracked inside `dir`?
 pub fn tracked(dir: str) -> bool needs { drain.os.Files, std.sys.Fs } fails { Doubt } {
     let at = drain.os.parent(dir)
     while at is .Some(up) {
         for other in [".hg", ".svn", ".jj"] {
-            if exists(drain.os.join(up, other)) { fail Doubt { why: "hay un repositorio $other que Drain no sabe leer" } }
+            if exists(drain.os.join(up, other)) { fail Doubt { why: "there is a $other repository Drain cannot read" } }
         }
         if index_path(up)? is .Some(index) && exists(index) {
-            let size = file_size(index) catch { drain.os.Fail { code } => { fail Doubt { why: "no se pudo leer el índice de Git (error $code)" } } }
-            if size > MAX_INDEX { fail Doubt { why: "el índice de Git es demasiado grande" } }
-            let data = std.sys.Fs.read(index) catch { std.sys.IoError { .. } => { fail Doubt { why: "no se pudo leer el índice de Git" } } }
+            let size = file_size(index) catch { drain.os.Fail { code } => { fail Doubt { why: "the Git index could not be read (error $code)" } } }
+            if size > MAX_INDEX { fail Doubt { why: "the Git index is too large" } }
+            let data = std.sys.Fs.read(index) catch { std.sys.IoError { .. } => { fail Doubt { why: "the Git index could not be read" } } }
             let from = if up.ends_with("\\") { up.len() } else { up.len() + 1 }
             let rel = dir[from..].clone()
             if contains(data, rel.replace("\\", "/"))? { return true }
@@ -39,16 +39,16 @@ priv fn index_path(dir: str) -> Option<str> needs { drain.os.Files, std.sys.Fs }
     let dot = drain.os.join(dir, ".git")
     let h = drain.os.open(dot, .Look) catch {
         drain.os.Fail { code } if code == 2 || code == 3 => { return .None }
-        drain.os.Fail { .. } => { fail Doubt { why: "no se pudo mirar .git" } }
+        drain.os.Fail { .. } => { fail Doubt { why: ".git could not be read" } }
     }
     defer drain.os.close(h)
-    let info = drain.os.info(h) catch { drain.os.Fail { .. } => { fail Doubt { why: "no se pudo mirar .git" } } }
+    let info = drain.os.info(h) catch { drain.os.Fail { .. } => { fail Doubt { why: ".git could not be read" } } }
     if info.is_dir() { return .Some("$dot\\index") }
     if gitdir(dir) is .Some(target) { return .Some("$target\\index") }
-    fail Doubt { why: "el archivo .git no se entiende" }
+    fail Doubt { why: "the .git file is not understood" }
 }
 
-/// Destino de un archivo `.git` como el de los worktrees y submódulos.
+/// Target of a `.git` file like the ones of worktrees and submodules.
 pub fn gitdir(dir: str) -> Option<str> needs { drain.os.Files, std.sys.Fs } {
     let file = drain.os.join(dir, ".git")
     if (file_size(file) catch { drain.os.Fail { .. } => 1_000_000 }) > 4096 { return .None }
@@ -60,7 +60,7 @@ pub fn gitdir(dir: str) -> Option<str> needs { drain.os.Files, std.sys.Fs } {
     .Some(if absolute { target } else { resolve_dots(drain.os.join(dir, target)) })
 }
 
-/// Resuelve `..` y `.` en el texto: con el prefijo literal Windows ya no lo hace.
+/// Resolves `..` and `.` in the text: with the literal prefix Windows no longer does.
 priv fn resolve_dots(path: str) -> str {
     let out: Vec<str> = []
     for part in path.split("\\") {
@@ -79,13 +79,13 @@ priv fn u32_at(data: [u8], at: u64) -> u64 fails { Bad } {
 }
 
 pub fn contains(data: [u8], dir: str) -> bool fails { Doubt } {
-    let unknown = "índice de Git con un formato que Drain no reconoce"
-    // SHA-1 primero, SHA-256 después: el que consume el archivo exacto es el correcto.
+    let unknown = "the Git index has a format Drain does not recognize"
+    // SHA-1 first, SHA-256 next: the one that consumes the exact file is the right one.
     let got = scan(data, dir, 20) catch { Bad { .. } => scan(data, dir, 32) catch { Bad { .. } => { fail Doubt { why: unknown } } } }
     match got {
         .Yes => true
         .No => false
-        .Split => { fail Doubt { why: "índice de Git dividido o disperso, no se puede descartar contenido versionado" } }
+        .Split => { fail Doubt { why: "the Git index is split or sparse, so tracked files cannot be ruled out" } }
     }
 }
 
@@ -118,7 +118,7 @@ priv fn scan(data: [u8], dir: str, hash: u64) -> Found fails { Bad } {
             if c == 0 { break }
             name.push(c)
         }
-        // Relleno con ceros hasta múltiplo de 8, contando el terminador.
+        // Padded with zeros to a multiple of 8, counting the terminator.
         if version != 4 { at = start + (at - start + 7) / 8 * 8 }
         if !found {
             let low = std.text.lower(std.text.from_utf8_lossy(name))

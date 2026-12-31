@@ -1,6 +1,6 @@
 namespace drain.gitindex.tests
 
-/// Índice versión 2 con esos nombres, como lo escribe Git.
+/// Index version 2 with those names, as Git writes it.
 pub fn sample(names: Vec<str>, extension: str) -> Vec<u8> {
     let b = std.bytes.Bytes.new()
     b.push_str("DIRC")
@@ -22,7 +22,7 @@ pub fn sample(names: Vec<str>, extension: str) -> Vec<u8> {
     b.into_vec()
 }
 
-test "encuentra lo versionado sin importar mayúsculas" {
+test "finds what is tracked regardless of case" {
     let data = sample(["README.md", "Target/debug/incremental/nota.txt", "src/main.rs"], "")
     assert drain.gitindex.contains(data, "target/debug/incremental")?
     assert drain.gitindex.contains(data, "src")?
@@ -30,11 +30,11 @@ test "encuentra lo versionado sin importar mayúsculas" {
     assert !drain.gitindex.contains(data, "build")?
 }
 
-test "un submódulo en esa ruta cuenta como versionado" {
+test "a submodule in that path counts as tracked" {
     assert drain.gitindex.contains(sample(["vendor/lib"], ""), "vendor/lib")?
 }
 
-test "ante un índice dividido o roto no asegura nada" {
+test "with a split or broken index it claims nothing" {
     for ext in ["link", "sdir"] {
         let doubt = try { let _ = drain.gitindex.contains(sample(["a"], ext), "b")?; false } catch { drain.gitindex.Doubt { .. } => true }
         assert doubt
