@@ -30,9 +30,9 @@ if ($text -match '(?i)(vcruntime|msvcp)[0-9_]+\.dll') { throw "The executable st
 
 $version = [regex]::Match((Get-Content package.blood -Raw), 'version: "([^"]+)"').Groups[1].Value
 [IO.File]::WriteAllText("$PWD\$out\VERSION.txt", "Drain $version`nWindows 11 x64`n")
-Copy-Item docs\GUIDE.md, docs\GUIA.md $out
+Copy-Item docs\GUIDE.md, docs\GUIA.md, docs\LICENSES.txt $out
 New-Item -ItemType Directory -Force "$out\tools" | Out-Null
 Copy-Item tools\demo.ps1 "$out\tools\demo.ps1"
-$lines = foreach ($name in 'drain.exe', 'GUIDE.md', 'GUIA.md', 'VERSION.txt', 'tools/demo.ps1') { '{0}  {1}' -f (Get-FileHash "$out\$name" -Algorithm SHA256).Hash.ToLower(), $name }
+$lines = foreach ($name in 'drain.exe', 'GUIDE.md', 'GUIA.md', 'LICENSES.txt', 'VERSION.txt', 'tools/demo.ps1') { '{0}  {1}' -f (Get-FileHash "$out\$name" -Algorithm SHA256).Hash.ToLower(), $name }
 [IO.File]::WriteAllText("$PWD\$out\SHA256SUMS.txt", ($lines -join "`n") + "`n")
 $lines
