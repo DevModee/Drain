@@ -1,19 +1,19 @@
 namespace drain.scan.tests
 
-test "reconoce cada origen y no toca lo personal" {
+test "recognizes each origin and leaves personal things alone" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
         drain.fixture.cargo("$r\\dev\\vein ñandú", 100_000)?
         drain.fixture.next("$r\\dev\\sitio")?
-        // Proyecto Blood con salida, manifiesto y candado.
+        // Blood project with output, manifest and lock.
         drain.fixture.file("$r\\dev\\hola\\package.blood", 100)?
         drain.fixture.file("$r\\dev\\hola\\package.lock", 100)?
         drain.fixture.file("$r\\dev\\hola\\build\\hola.exe", 80_000)?
-        // Carpeta personal que solo se llama build.
+        // Personal folder that just happens to be called build.
         drain.fixture.file("$r\\dev\\fotos\\build\\vacaciones.jpg", 500_000)?
-        // Gradle, .NET y Python.
+        // Gradle, .NET and Python.
         drain.fixture.file("$r\\dev\\movil\\app\\build.gradle.kts", 10)?
         drain.fixture.file("$r\\dev\\movil\\app\\build\\app.apk", 30_000)?
         drain.fixture.file("$r\\dev\\net\\App.csproj", 10)?
@@ -38,13 +38,15 @@ test "reconoce cada origen y no toca lo personal" {
         assert drain.fixture.count(o, .CargoOutput) == 1
         assert drain.fixture.count(o, .NodeModules) == 1
         assert drain.fixture.count(o, .GradleBuild) == 1
-        assert drain.fixture.count(o, .DotnetOutput) == 1
+        assert drain.fixture.count(o, .DotnetObj) == 1 && drain.fixture.count(o, .CargoDeps) == 1
+        let .Some(m) = drain.fixture.find(o, .NodeModules) else { assert false; return }
+        assert o.entries[m].movable && o.entries[m].home == "$r\\dev\\sitio"
         assert drain.fixture.count(o, .PythonVenv) == 1
         for e in o.entries { assert !e.path.contains("fotos") }
     }
 }
 
-test "perfiles de agentes, worktree y contabilidad sin duplicados" {
+test "agent profiles, worktree and accounting without duplicates" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
@@ -56,7 +58,7 @@ test "perfiles de agentes, worktree y contabilidad sin duplicados" {
             drain.fixture.file("$r\\$p\\debug\\y.txt", 30_000)?
             drain.fixture.file("$r\\$p\\.credentials.json", 20_000)?
         }
-        // Worktree con cambios y un target adentro.
+        // Worktree with changes and a target inside.
         let w = "$r\\home\\.t3\\worktrees\\app\\rama-1"
         drain.fixture.cargo(w, 100_000)?
         std.sys.write_text("$w\\.git", "gitdir: $r/repos/app/.git/worktrees/rama-1\n")?
@@ -71,23 +73,23 @@ test "perfiles de agentes, worktree y contabilidad sin duplicados" {
         let .Some(c) = drain.fixture.find(o, .WorktreeCopy) else { assert false; return }
         assert o.entries[c].project == "app" && o.entries[c].workspace == "rama-1" && o.entries[c].origin == "T3 Code"
         assert o.entries[c].safety == .Protected && !o.entries[c].estimated
-        // Lo de target se cuenta en compilaciones, no de nuevo en la copia.
+        // What is in target counts as builds, not again in the copy.
         assert o.entries[c].logical < 26_000
         let .Some(i) = drain.fixture.find(o, .CargoIncremental) else { assert false; return }
         assert o.entries[i].origin == "T3 Code" && o.entries[i].workspace == "rama-1"
 
-        // Raíces superpuestas: la suma no cambia.
+        // Overlapping roots: the sum does not change.
         let one = drain.fixture.scan([("$r\\home", .Folder)], [])
         let two = drain.fixture.scan([("$r\\home", .Folder), ("$r\\home\\.t3\\worktrees", .T3), (w, .Folder)], [])
         assert drain.fixture.logical(one) == drain.fixture.logical(two)
         assert one.files == two.files
-        // Sin activar T3, el origen es una estimación.
+        // Without adding T3, the origin is a guess.
         let .Some(e) = drain.fixture.find(one, .CargoIncremental) else { assert false; return }
         assert one.entries[e].estimated && one.entries[e].origin == "T3 Code"
     }
 }
 
-test "no sigue junctions y respeta exclusiones" {
+test "does not follow junctions and respects exclusions" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
@@ -98,12 +100,12 @@ test "no sigue junctions y respeta exclusiones" {
         let o = drain.fixture.scan([("$r\\dev", .Folder)], [])
         assert o.entries.is_empty() && o.error_count == 0
 
-        // Un enlace adentro de la caché bloquea el movimiento.
+        // A link inside the cache blocks the move.
         drain.fixture.cargo("$r\\dev\\app", 90_000)?
         assert drain.fixture.command(["mklink", "/J", "${drain.fixture.incremental("$r\\dev\\app")}\\otro-02m2kwlge0wf9", "$r\\testigo"])
         let o2 = drain.fixture.scan([("$r\\dev", .Folder)], [])
         let .Some(i) = drain.fixture.find(o2, .CargoIncremental) else { assert false; return }
-        assert !o2.entries[i].movable && o2.entries[i].blocked == "contiene enlaces a otras ubicaciones"
+        assert !o2.entries[i].movable && o2.entries[i].blocked == "it contains links to other places"
         assert o2.entries[i].safety == .Review
 
         let o3 = drain.fixture.scan([("$r\\dev", .Folder)], ["$r\\dev\\app\\target"])
@@ -111,7 +113,7 @@ test "no sigue junctions y respeta exclusiones" {
     }
 }
 
-test "nombres raros, permisos y archivos bloqueados no arruinan el resto" {
+test "odd names, permissions and locked files do not spoil the rest" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
@@ -125,13 +127,13 @@ test "nombres raros, permisos y archivos bloqueados no arruinan el resto" {
         assert drain.fixture.command(["icacls", shut.clone(), "/deny", "$me:(RX)"])
         let o = drain.fixture.scan([("$r\\dev", .Folder)], [])
         assert drain.fixture.command(["icacls", shut, "/remove:d", me])
-        assert o.error_count == 1 && o.errors[0].message == "Sin permiso de lectura"
+        assert o.error_count == 1 && o.errors[0].message == "No permission to read"
         assert drain.fixture.count(o, .CargoIncremental) == 2
         for e in o.entries { if e.kind == .CargoIncremental { assert e.movable } }
     }
 }
 
-test "cancelar no devuelve resultados" {
+test "canceling returns no results" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)

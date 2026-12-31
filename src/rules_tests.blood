@@ -5,7 +5,7 @@ const SESSION: str = "s-hpl67be6wl-1e4vx32-3ukhb8d54wsqndhyy0i80fk0r"
 priv fn cargo(rel: str, dir: bool) -> bool { drain.rules.expected(.CargoIncremental, rel, dir) }
 priv fn webpack(rel: str, dir: bool) -> bool { drain.rules.expected(.NextWebpack, rel, dir) }
 
-test "acepta lo que crea rustc" {
+test "accepts what rustc creates" {
     let c = "probe-02m2kwlge0wf9"
     assert cargo(c, true)
     assert cargo("$c\\$SESSION", true)
@@ -15,12 +15,12 @@ test "acepta lo que crea rustc" {
     assert cargo("$c\\$SESSION\\37jrxy3el2er7vj6ccdtmnhv6.o", false)
 }
 
-test "rechaza lo que podría haber dejado una persona" {
+test "rejects what a person could have left" {
     let c = "probe-02m2kwlge0wf9"
     assert !cargo("notas.txt", false)
     assert !cargo("mis documentos", true)
     assert !cargo("-02m2kwlge0wf9", true)
-    // Un nombre así puede parecer un crate. Lo que tenga adentro igual tiene que ser una sesión.
+    // A name like this can look like a crate. What is inside still has to be a session.
     assert !cargo("mis-documentos\\tesis.docx", false)
     assert !cargo("$c\\copia", true)
     assert !cargo("$c\\$SESSION\\tesis.docx", false)
@@ -29,7 +29,7 @@ test "rechaza lo que podría haber dejado una persona" {
     assert !cargo("$c\\$SESSION\\sub\\a.o", false)
 }
 
-test "estructura de webpack" {
+test "webpack structure" {
     assert webpack("client-development", true)
     assert webpack("edge-server-production", true)
     assert webpack("client-development-fallback", true)
@@ -40,24 +40,54 @@ test "estructura de webpack" {
     assert !webpack("fetch-cache", true)
 }
 
-test "solo dos tipos se mueven" {
-    let k: drain.rules.Kind = .CargoIncremental
-    let w: drain.rules.Kind = .NextWebpack
-    assert k.movable() && w.movable()
-    let rest: Vec<drain.rules.Kind> = [.CargoOutput, .CargoOther, .NextData, .NodeModules, .AgentSessions, .WorktreeCopy, .BloodOutput, .BloodStore, .BloodToolchain]
-    for x in rest { assert !x.movable() }
+test "what gets moved can be rebuilt and the rest is not moved" {
+    let good: Vec<drain.rules.Kind> = [.CargoIncremental, .CargoDeps, .CargoBuild, .NextWebpack, .NextTurbopack, .GradleWork, .GradleCache, .DotnetObj, .NodeModules, .NpmContent]
+    for x in good { assert x.movable() && x.facts().safety == .Regenerable }
+    let rest: Vec<drain.rules.Kind> = [.CargoOutput, .CargoOther, .NextData, .NextOutput, .GradleBuild, .DotnetOutput, .PythonVenv, .NpmCache, .PnpmStore, .AgentCache, .AgentLogs, .AgentOther, .AgentSessions, .WorktreeCopy, .BloodOutput, .BloodStore, .BloodToolchain]
+    for x in rest { assert !x.movable() && x.facts().safety != .Regenerable }
 }
 
-test "un perfil de agente protege lo que no conoce" {
+test "an agent profile protects what it does not know" {
     assert drain.rules.agent_child(.Claude, "projects") == .AgentSessions
     assert drain.rules.agent_child(.Claude, "algo-nuevo") == .AgentOther
     assert drain.rules.agent_child(.Codex, "auth.json") == .AgentOther
     assert drain.rules.agent_child(.Codex, "Log") == .AgentLogs
 }
 
-test "json de los tipos" {
+test "json of the kinds" {
     let k: drain.rules.Kind = .NextData
     assert std.json.encode(k) == "\"NextData\""
     let back: drain.rules.Kind = std.json.decode<drain.rules.Kind>("\"NextData\"")?
     assert back == k
+}
+
+test "big folders: names of each tool" {
+    let ok: Vec<(drain.rules.Kind, str, bool)> = [
+        (.CargoDeps, "serde-02f1a9c3d4e5b6a7.rlib", false), (.CargoDeps, "app-02f1a9c3d4e5b6a7", false), (.CargoDeps, "app.exe", false)
+        (.CargoBuild, "ring", true), (.CargoBuild, "ring-1f2e3d4c5b6a7980\\out\\ring.lib", false)
+        (.NextTurbopack, "v16.4.6-54b876b6", true), (.NextTurbopack, "v16.4.6-54b876b6\\00000012.sst", false), (.NextTurbopack, "v16.4.6-54b876b6\\CURRENT", false)
+        (.GradleCache, "8.14.3\\fileHashes\\fileHashes.bin", false), (.GradleCache, "vcs-1", true)
+        (.DotnetObj, "project.assets.json", false), (.DotnetObj, "Debug\\net9.0\\App.dll", false), (.DotnetObj, "App.csproj.nuget.g.props", false)
+        (.NodeModules, "react", true), (.NodeModules, ".package-lock.json", false), (.NodeModules, "react\\index.js", false)
+        (.NpmContent, "content-v2\\sha512\\ab\\cd", false), (.GradleWork, "dex\\debug\\a.dex", false)
+    ]
+    for (kind, rel, dir) in ok { assert drain.rules.expected(kind, rel, dir) }
+    let bad: Vec<(drain.rules.Kind, str, bool)> = [
+        (.CargoDeps, "notas.txt", false), (.CargoDeps, "copia", true), (.CargoBuild, "tesis.docx", false), (.CargoBuild, "mis fotos", true)
+        (.NextTurbopack, "fotos", true), (.NextTurbopack, "v16.4.6-54b876b6\\notas.txt", false), (.NextTurbopack, "v16.4.6-54b876b6\\sub", true)
+        (.GradleCache, "config.properties", false), (.DotnetObj, "Modelo.obj", false), (.DotnetObj, "texturas", true)
+        (.NodeModules, "notas.txt", false), (.NodeModules, "paquete\\.git", true), (.GradleWork, "repo\\.git", true), (.NpmContent, "_npx", true)
+    ]
+    for (kind, rel, dir) in bad { assert !drain.rules.expected(kind, rel, dir) }
+}
+
+priv fn packages(dirs: Vec<str>, files: Vec<str>) -> bool { drain.rules.only_packages(dirs, { i => if i < files.len() { .Some(files[i].clone()) } else { .None } }) }
+
+test "node_modules with a folder that is not a package" {
+    assert packages(["react", "react\\lib", "@types", "@types\\node", ".bin"], ["react\\package.json", "@types\\node\\package.json", ".bin\\x.cmd"])
+    // npm can leave only the nested dependencies of a package.
+    assert packages(["viejo", "viejo\\node_modules", "viejo\\node_modules\\a"], ["viejo\\node_modules\\a\\package.json"])
+    assert !packages(["react", "mis notas"], ["react\\package.json", "mis notas\\tesis.docx"])
+    assert !packages(["@mio", "@mio\\cosas"], ["@mio\\cosas\\a.txt"])
+    assert !packages(["react", "react\\lib"], ["react\\lib\\package.json"])
 }

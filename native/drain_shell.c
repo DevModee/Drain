@@ -1,4 +1,4 @@
-// Bandeja, instancia única y ubicación del panel. Solo llamadas a Windows: no decide nada.
+// Tray, single instance and position of the panel. Only Windows calls: it decides nothing.
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -67,7 +67,7 @@ static void tray_sync(void) {
 }
 
 static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    // Explorer se reinició: hay que volver a poner el icono.
+    // Explorer restarted: the icon has to be added again.
     if (msg == g_taskbar && msg) { g_added = false; tray_sync(); return 0; }
     if (msg == g_show && msg) { QueryPerformanceCounter(&g_click); g_events |= EV_SHOW; return 0; }
     switch (msg) {
@@ -90,7 +90,7 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-// 0 = abierta, 1 = ya había otra y se le avisó, -1 = error. `key` distingue carpetas de datos.
+// 0 = open, 1 = there was one already and it was told, -1 = error. `key` tells data folders apart.
 int32_t drain_shell_open(const uint8_t *key, size_t key_len) {
     wchar_t *k = wide(key, key_len);
     if (!k) return -1;
@@ -104,7 +104,7 @@ int32_t drain_shell_open(const uint8_t *key, size_t key_len) {
     g_mutex = CreateMutexW(NULL, FALSE, lock);
     if (!g_mutex) return -1;
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        // La primera puede estar todavía arrancando.
+        // The first one may still be starting.
         HWND other = NULL;
         for (int i = 0; i < 60 && !(other = FindWindowW(name, NULL)); i++) Sleep(50);
         if (other) {
@@ -117,13 +117,13 @@ int32_t drain_shell_open(const uint8_t *key, size_t key_len) {
         g_mutex = NULL;
         return 1;
     }
-    // El panel es chico: lo dibuja WARP, el renderizador por software de Windows. Así no se carga el
-    // controlador de la placa, que en algunas Radeon deja un hilo girando y 120 MB ocupados después
-    // de cerrar la ventana. Con BLOOD_UI_PREFER_WARP=0 se usa la placa.
+    // The panel is small: WARP, the software renderer of Windows, draws it. That way the graphics
+    // driver is not loaded, which on some Radeons leaves a thread spinning and 120 MB in use after
+    // the window closes. BLOOD_UI_PREFER_WARP=0 uses the graphics card.
     if (!GetEnvironmentVariableW(L"BLOOD_UI_PREFER_WARP", NULL, 0)) SetEnvironmentVariableW(L"BLOOD_UI_PREFER_WARP", L"1");
     WNDCLASSW wc = { .lpfnWndProc = proc, .hInstance = GetModuleHandleW(NULL), .lpszClassName = name };
     if (!RegisterClassW(&wc)) return -1;
-    // Ventana oculta de primer nivel: las de solo mensajes no reciben TaskbarCreated.
+    // Hidden top-level window: message-only windows do not receive TaskbarCreated.
     g_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, name, L"DrainTray", WS_POPUP, 0, 0, 0, 0, NULL, NULL, wc.hInstance, NULL);
     return g_hwnd ? 0 : -1;
 }
@@ -146,12 +146,12 @@ uint32_t drain_shell_events(void) {
     return e;
 }
 
-// Lo llama el hilo de trabajo cuando deja algo para mostrar.
+// The worker thread calls it when it leaves something to show.
 void drain_shell_wake(void) {
     if (g_hwnd) PostMessageW(g_hwnd, WM_POKE, 0, 0);
 }
 
-// Espera sin ventana abierta. Duerme hasta que haya un mensaje o venza el plazo.
+// Waits with no window open. Sleeps until a message arrives or the time runs out.
 void drain_shell_wait(uint32_t ms) {
     if (!g_events) MsgWaitForMultipleObjectsEx(0, NULL, ms ? ms : INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     MSG m;
@@ -168,7 +168,7 @@ int32_t drain_shell_icon_size(void) {
     return GetSystemMetricsForDpi(SM_CXSMICON, dpi ? dpi : 96);
 }
 
-// `rgba` sin premultiplicar, `size` por `size`.
+// Straight-alpha `rgba`, `size` by `size`.
 int32_t drain_shell_icon(const uint8_t *rgba, size_t len, int32_t size, const uint8_t *tip, size_t tip_len) {
     if (size < 8 || size > 256 || len != (size_t)size * (size_t)size * 4) return 0;
     BITMAPV5HEADER h = { .bV5Size = sizeof h, .bV5Width = size, .bV5Height = -size, .bV5Planes = 1, .bV5BitCount = 32, .bV5Compression = BI_BITFIELDS };
@@ -198,7 +198,7 @@ int32_t drain_shell_icon(const uint8_t *rgba, size_t len, int32_t size, const ui
     return g_added ? 1 : 0;
 }
 
-// Aviso de Windows desde el icono de la bandeja.
+// Windows notification from the tray icon.
 void drain_shell_notice(const uint8_t *title, size_t title_len, const uint8_t *body, size_t body_len) {
     if (!g_added) return;
     NOTIFYICONDATAW d = tray_data();
@@ -224,7 +224,7 @@ int32_t drain_shell_reduced(void) {
     return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0) && !on ? 1 : 0;
 }
 
-// `items` son líneas "id\ttexto". Una línea vacía es un separador. Devuelve el id elegido o 0.
+// `items` are "id\ttext" lines. An empty line is a separator. Returns the chosen id or 0.
 int32_t drain_shell_menu(const uint8_t *items, size_t len) {
     wchar_t *text = wide(items, len);
     HMENU menu = CreatePopupMenu();
@@ -241,7 +241,7 @@ int32_t drain_shell_menu(const uint8_t *items, size_t len) {
     SetMenuDefaultItem(menu, 0, TRUE);
     POINT at;
     GetCursorPos(&at);
-    // Sin esto el menú no se cierra al hacer clic afuera.
+    // Without this the menu does not close when clicking outside.
     SetForegroundWindow(g_hwnd);
     int32_t id = (int32_t)TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, at.x, at.y, g_hwnd, NULL);
     PostMessageW(g_hwnd, WM_NULL, 0, 0);
@@ -249,8 +249,8 @@ int32_t drain_shell_menu(const uint8_t *items, size_t len) {
     return id;
 }
 
-// Rectángulo del icono y área de trabajo de su monitor, en píxeles: icono l,t,r,b, trabajo l,t,r,b y DPI.
-// Devuelve 0 si Windows no informa el icono, y entonces usa el monitor principal.
+// Rectangle of the icon and work area of its monitor, in pixels: icon l,t,r,b, work l,t,r,b and DPI.
+// Returns 0 if Windows does not report the icon, and then uses the main monitor.
 int32_t drain_shell_place(int32_t *out, size_t n) {
     if (n < 9) return 0;
     RECT icon = {0};
@@ -279,7 +279,7 @@ static HWND panel(void) {
     return found;
 }
 
-// Drain dibuja sus propias esquinas: se apagan las de Windows. Devuelve 1 si quedó al frente.
+// Drain draws its own corners: the Windows ones are turned off. Returns 1 if it ended up in front.
 int32_t drain_shell_dress(void) {
     HWND hwnd = panel();
     if (!hwnd) return 0;
@@ -291,9 +291,9 @@ int32_t drain_shell_dress(void) {
     return GetForegroundWindow() == hwnd ? 1 : 0;
 }
 
-// WARP reparte cada cuadro entre todos los núcleos y sus hilos se esperan girando. Con dos alcanza
-// para el panel y para el análisis, y desplazar una lista usa la cuarta parte de procesador.
-// `few` en 0 devuelve todos, para crear la ventana más rápido.
+// WARP spreads each frame over every core and its threads spin while waiting. Two are enough for
+// the panel and the scan, and scrolling a list uses a quarter of the CPU.
+// `few` at 0 gives them all back, to create the window faster.
 void drain_shell_cores(int32_t few) {
     ULONG size = 0, ids[2], n = 0;
     BYTE seen[2] = {0};
@@ -303,7 +303,7 @@ void drain_shell_cores(int32_t few) {
     if (all && GetSystemCpuSetInformation((SYSTEM_CPU_SET_INFORMATION *)all, size, &size, GetCurrentProcess(), 0)) {
         for (ULONG at = 0; at < size && n < 2;) {
             SYSTEM_CPU_SET_INFORMATION *c = (SYSTEM_CPU_SET_INFORMATION *)(all + at);
-            // Dos núcleos distintos, no dos hilos del mismo.
+            // Two different cores, not two threads of the same one.
             if (c->Type == CpuSetInformation && (!n || c->CpuSet.CoreIndex != seen[0])) { seen[n] = c->CpuSet.CoreIndex; ids[n++] = c->CpuSet.Id; }
             at += c->Size;
         }
@@ -312,7 +312,7 @@ void drain_shell_cores(int32_t few) {
     free(all);
 }
 
-// Entre el último pedido de abrir y ahora, en microsegundos. -1 si no hubo ninguno.
+// From the last request to open until now, in microseconds. -1 if there was none.
 int64_t drain_shell_since_click(void) {
     LARGE_INTEGER now, f;
     if (!g_click.QuadPart) return -1;
@@ -321,13 +321,13 @@ int64_t drain_shell_since_click(void) {
     return (now.QuadPart - g_click.QuadPart) * 1000000 / f.QuadPart;
 }
 
-// Devuelve al sistema las páginas que no hacen falta con el panel cerrado.
+// Gives back to the system the pages that are not needed with the panel closed.
 void drain_shell_trim(void) {
     HeapCompact(GetProcessHeap(), 0);
     SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
 }
 
-// Inicio con Windows: valor propio en Run del usuario. mode 0 = consultar, 1 = poner, 2 = sacar.
+// Start with Windows: a value of its own in the user's Run key. mode 0 = ask, 1 = set, 2 = remove.
 int32_t drain_shell_autostart(int32_t mode) {
     static const wchar_t *path = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
     wchar_t exe[1024], line[1040];

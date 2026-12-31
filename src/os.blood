@@ -1,4 +1,4 @@
-/// Acceso a disco por handles. El puente está en `native/drain_fs.c`: no sigue enlaces y no lee contenido.
+/// Disk access by handles. The bridge is in `native/drain_fs.c`: it follows no links and reads no contents.
 namespace drain.os
 
 pub shareable extern service Files {
@@ -12,35 +12,35 @@ pub shareable extern service Files {
     priv fn delete(h: u64) -> i32 = "drain_fs_delete"
     priv fn lock(path: [u8], mut out: u64) -> i32 = "drain_fs_lock"
     priv fn volume(path: [u8], mut out: [u8], mut used: u64, mut serial: u32, mut local_ntfs: u32) -> i32 = "drain_fs_volume"
-    priv fn space(path: [u8], mut available: u64) -> i32 = "drain_fs_space"
+    priv fn space(path: [u8], mut available: u64, mut total: u64) -> i32 = "drain_fs_space"
     priv fn owned(h: u64) -> i32 = "drain_fs_owned"
     priv fn mkdir(path: [u8], exclusive: u32) -> i32 = "drain_fs_mkdir"
     priv fn rmdir(path: [u8]) -> i32 = "drain_fs_rmdir"
     priv fn save(path: [u8], data: [u8]) -> i32 = "drain_fs_save"
 }
 
-/// Código de error de Windows.
+/// Windows error code.
 @derive(Copy, Eq, Show)
 pub struct Fail { pub code: i32 }
 
 pub fn Fail.missing(f: Fail) -> bool { f.code == 2 || f.code == 3 }
 
-/// Motivo en palabras, sin rutas.
+/// The reason in words, without paths.
 pub fn Fail.text(f: Fail) -> str {
     match f.code {
-        2 | 3 => "ya no existe"
-        5 => "Windows no da permiso"
-        32 | 33 => "la está usando otro programa"
-        80 | 183 => "ya existe"
-        112 => "no hay espacio en el disco"
-        123 => "el nombre no es válido"
-        206 => "la ruta es demasiado larga"
-        1113 => "la ruta tiene caracteres que no se pueden representar"
-        _ => "error ${f.code} de Windows"
+        2 | 3 => "it no longer exists"
+        5 => "Windows denied access"
+        32 | 33 => "another program is using it"
+        80 | 183 => "it already exists"
+        112 => "the drive is full"
+        123 => "the name is not valid"
+        206 => "the path is too long"
+        1113 => "the path has characters that cannot be represented"
+        _ => "Windows error ${f.code}"
     }
 }
 
-/// Un objeto abierto. Hay que cerrarlo con `close`.
+/// An open object. It has to be closed with `close`.
 @derive(Copy, Eq)
 pub struct Handle { priv raw: u64 }
 
@@ -76,7 +76,7 @@ pub struct Item {
     pub allocated: u64
     pub modified: i64
     pub id: u64
-    /// El nombre no se puede representar en UTF-8 y `name` es una aproximación.
+    /// The name cannot be represented in UTF-8 and `name` is an approximation.
     pub odd: bool
 }
 
@@ -86,7 +86,7 @@ pub fn Item.is_link(i: Item) -> bool { (i.attrs & REPARSE) != 0 }
 /// FILETIME (100 ns desde 1601) a milisegundos Unix.
 pub fn unix_ms(filetime: i64) -> i64 { filetime / 10000 - 11644473600000 }
 
-/// `pinned` impide que otro mueva o borre el objeto mientras siga abierto.
+/// `pinned` keeps others from moving or deleting the object while it stays open.
 pub fn open(path: str, access: Access, pinned: bool = false) -> Handle needs { Files } fails { Fail } {
     let raw: u64 = 0
     let code = Files.open(path, access.kind(), if pinned { 1 } else { 0 }, mut raw)
@@ -121,7 +121,7 @@ pub fn final_path(h: Handle) -> str needs { Files } fails { Fail } {
 const BATCH: u64 = 72 * 1024
 const NO_MORE: i32 = 18
 
-/// Lista la carpeta con tamaño asignado e identidad, sin abrir cada archivo. Siempre desde el principio.
+/// Lists the folder with allocated size and identity, without opening each file. Always from the start.
 pub fn list(h: Handle) -> Vec<Item> needs { Files } fails { Fail } {
     let out: Vec<Item> = []
     let buf: Vec<u8> = Vec.filled(BATCH, 0)
@@ -130,7 +130,7 @@ pub fn list(h: Handle) -> Vec<Item> needs { Files } fails { Fail } {
         let used: u64 = 0
         let code = Files.list(h.raw, restart, mut buf, mut used)
         if code == NO_MORE { break }
-        // Un disco vacío contesta que no hay archivos.
+        // An empty drive answers that there are no files.
         if code == 2 && restart == 1 { break }
         if code != 0 { fail Fail { code } }
         restart = 0
@@ -153,19 +153,19 @@ pub fn list(h: Handle) -> Vec<Item> needs { Files } fails { Fail } {
     out
 }
 
-/// Mueve el objeto adentro de `target`. Falla si el nombre ya existe.
+/// Moves the object into `target`. Fails if the name already exists.
 pub fn move_into(source: Handle, target: Handle, name: str) needs { Files } fails { Fail } {
     let code = Files.move_into(source.raw, target.raw, name)
     if code != 0 { fail Fail { code } }
 }
 
-/// Borra el objeto abierto. Solo lo llama la purga de cuarentena.
+/// Deletes the open object. Only the quarantine purge calls it.
 pub fn delete(h: Handle) needs { Files } fails { Fail } {
     let code = Files.delete(h.raw)
     if code != 0 { fail Fail { code } }
 }
 
-/// Bloqueo exclusivo sin esperar. `.None` si otro proceso ya lo tiene.
+/// Exclusive lock without waiting. `.None` if another process already holds it.
 pub fn try_lock(path: str) -> Option<Handle> needs { Files } fails { Fail } {
     let raw: u64 = 0
     let code = Files.lock(path, mut raw)
@@ -186,32 +186,33 @@ pub fn volume(path: str) -> Volume needs { Files } fails { Fail } {
     Volume { root: std.text.from_utf8_lossy(buf.view_of()[0..used]), serial: serial.to_u64(), local_ntfs: ntfs == 1 }
 }
 
-pub fn free_bytes(path: str) -> Option<u64> needs { Files } {
-    let n: u64 = 0
-    if Files.space(path, mut n) == 0 { .Some(n) } else { .None }
+/// Free and total bytes of the drive.
+pub fn space(path: str) -> Option<(u64, u64)> needs { Files } {
+    let (free, total): (u64, u64) = (0, 0)
+    if Files.space(path, mut free, mut total) == 0 { .Some((free, total)) } else { .None }
 }
 
 pub fn owned(h: Handle) -> bool needs { Files } { Files.owned(h.raw) == 1 }
 
-/// `exclusive` limita la carpeta a este usuario y al sistema.
+/// `exclusive` limits the folder to this user and the system.
 pub fn make_dir(path: str, exclusive: bool) needs { Files } fails { Fail } {
     let code = Files.mkdir(path, if exclusive { 1 } else { 0 })
     if code != 0 { fail Fail { code } }
 }
 
-/// Quita una carpeta vacía.
+/// Removes an empty folder.
 pub fn remove_dir(path: str) needs { Files } fails { Fail } {
     let code = Files.rmdir(path)
     if code != 0 { fail Fail { code } }
 }
 
-/// Reemplaza un archivo propio de una sola vez. Vuelve cuando ya está en el disco.
+/// Replaces a file of its own in one go. Returns when it is already on the disk.
 pub fn save(path: str, data: str) needs { Files } fails { Fail } {
     let code = Files.save(path, data)
     if code != 0 { fail Fail { code } }
 }
 
-/// No existe. Cualquier otra duda cuenta como que sí.
+/// It does not exist. Any other doubt counts as if it did.
 pub fn gone(path: str) -> bool needs { Files } {
     try {
         close(open(path, .Look)?)
@@ -234,7 +235,7 @@ priv fn norm(path: str) -> str {
 
 pub fn same(a: str, b: str) -> bool { norm(a) == norm(b) }
 
-/// `inner` está adentro de `outer` o es la misma carpeta. Las dos rutas tienen que ser finales.
+/// `inner` is inside `outer` or is the same folder. Both paths have to be final.
 pub fn within(inner: str, outer: str) -> bool { "${norm(inner)}\\".starts_with("${norm(outer)}\\") }
 
 pub fn base_name(path: str) -> str {
@@ -245,13 +246,13 @@ pub fn base_name(path: str) -> str {
     path[at..n].clone()
 }
 
-/// `.None` en la raíz de una unidad.
+/// `.None` at the root of a drive.
 pub fn parent(path: str) -> Option<str> {
     let n = path.len()
     while n > 0 && path.byte(n - 1) == '\\' { n -= 1 }
     while n > 0 && path.byte(n - 1) != '\\' { n -= 1 }
     if n == 0 { return .None }
-    // `C:\` conserva la barra.
+    // `C:\` keeps the backslash.
     if n <= 3 { return .Some(path[0..n].clone()) }
     .Some(path[0..n - 1].clone())
 }

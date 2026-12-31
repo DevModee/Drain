@@ -11,7 +11,7 @@ test "rutas" {
     assert drain.os.parent("E:\\a\\b") == .Some("E:\\a")
 }
 
-test "listar dos veces da lo mismo" {
+test "listing twice gives the same" {
     provide { std.sys.Host, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)

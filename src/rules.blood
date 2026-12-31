@@ -1,4 +1,4 @@
-/// Qué reconoce Drain, cómo lo explica y qué estructura exige antes de permitir un movimiento.
+/// What Drain recognizes, how it explains it and what structure it requires before allowing a move.
 namespace drain.rules
 
 @derive(Copy, Eq, Ord, Show, Hash, std.Json)
@@ -13,20 +13,26 @@ pub enum RootKind { Folder, T3, Claude, Codex, Npm, Pnpm, Pip }
 @derive(Copy, Eq, Ord, Show, Hash, std.Json)
 pub enum Kind {
     CargoIncremental
+    CargoDeps
+    CargoBuild
     CargoOutput
     CargoOther
     NextWebpack
+    NextTurbopack
     NextCompiler
     NextData
     NextOutput
+    GradleWork
     GradleBuild
     GradleCache
+    DotnetObj
     DotnetOutput
     BloodOutput
     BloodStore
     BloodToolchain
     NodeModules
     PythonVenv
+    NpmContent
     NpmCache
     PnpmStore
     PipCache
@@ -53,38 +59,51 @@ priv fn facts(category: Category, safety: Safety, tool: str, title: str, reason:
 
 pub fn Kind.facts(k: Kind) -> Facts {
     match k {
-        .CargoIncremental => facts(.Builds, .Regenerable, "Rust", "Caché incremental de Cargo", "Cargo puede regenerarla.", "La próxima compilación tardará más.")
-        .CargoOutput => facts(.Builds, .Review, "Rust", "Salida de compilación de Cargo", "Mezcla dependencias compiladas con ejecutables que quizá uses.", "Habría que recompilar todas las dependencias.")
-        .CargoOther => facts(.Builds, .Review, "Rust", "Otros archivos de target", "Puede incluir documentación, paquetes o archivos propios.", "Depende de qué haya adentro.")
-        .NextWebpack => facts(.Builds, .Regenerable, "Next.js", "Caché de webpack de Next.js", "Next.js puede regenerarla.", "El próximo build o arranque de desarrollo tardará más.")
-        .NextCompiler => facts(.Builds, .Review, "Next.js", "Caché de compilación de Next.js", "Drain todavía no tiene una regla validada para este formato.", "El próximo build tardará más.")
-        .NextData => facts(.Builds, .Protected, "Next.js", "Caché de datos de la aplicación", "Guarda respuestas o imágenes de la aplicación, no compilación.", "Se perderían datos que la aplicación ya había obtenido.")
-        .NextOutput => facts(.Builds, .Review, "Next.js", "Salida de Next.js", "Es el build que usa next start.", "Habría que volver a compilar antes de iniciar la aplicación.")
-        .GradleBuild => facts(.Builds, .Review, "Gradle", "Salida de Gradle", "Puede incluir APK o informes que quieras conservar.", "Gradle tendría que compilar el módulo de nuevo.")
-        .GradleCache => facts(.Builds, .Review, "Gradle", "Caché de proyecto de Gradle", "Gradle la usa para saltear tareas ya hechas.", "La próxima compilación tardará más.")
-        .DotnetOutput => facts(.Builds, .Review, ".NET", "Salida de .NET", "Puede incluir ejecutables o publicaciones que uses.", "Habría que restaurar y compilar de nuevo.")
-        .BloodOutput => facts(.Builds, .Protected, "Blood", "Ejecutables de Blood", "Son programas que quizá uses o distribuyas.", "Habría que volver a compilar el proyecto.")
-        .BloodStore => facts(.Builds, .Protected, "Blood", "Almacén de Blood", "Lo comparten todos tus proyectos: tiene paquetes y objetos compilados.", "Habría que descargar los paquetes y recompilar todo.")
-        .BloodToolchain => facts(.Builds, .Protected, "Blood", "Compilador de Blood", "Es la instalación del compilador.", "Habría que instalarlo de nuevo.")
-        .NodeModules => facts(.Deps, .Review, "Node.js", "Dependencias instaladas", "Puede haber paquetes compartidos o modificados a mano.", "Habría que descargarlas otra vez. Sin conexión no se puede.")
-        .PythonVenv => facts(.Deps, .Review, "Python", "Entorno virtual de Python", "Puede tener paquetes instalados a mano.", "Habría que recrear el entorno y descargar los paquetes.")
-        .NpmCache => facts(.Deps, .Review, "npm", "Caché de npm", "La comparten todos tus proyectos.", "Las próximas instalaciones descargarán de nuevo. Sin conexión, conviene conservarla.")
-        .PnpmStore => facts(.Deps, .Review, "pnpm", "Almacén de pnpm", "Tus proyectos enlazan archivos de acá. El tamaño puede estar compartido.", "Las próximas instalaciones descargarán de nuevo.")
-        .PipCache => facts(.Deps, .Review, "pip", "Caché de pip", "La comparten todos tus entornos.", "Las próximas instalaciones descargarán de nuevo.")
-        .AgentCache => facts(.Agents, .Review, "", "Cachés y temporales", "El agente puede estar usándolos.", "El agente los volvería a crear si los necesita.")
-        .AgentLogs => facts(.Agents, .Review, "", "Registros", "Sirven para revisar fallas anteriores.", "Se perdería el detalle de ejecuciones pasadas.")
-        .AgentSessions => facts(.Agents, .Protected, "", "Sesiones e historial", "Son tus conversaciones. Drain solo mide el tamaño.", "No se pueden regenerar.")
-        .AgentOther => facts(.Agents, .Protected, "", "Resto del perfil", "Incluye configuración, credenciales o bases de datos.", "No se puede regenerar.")
-        .WorktreeCopy => facts(.Agents, .Protected, "", "Copia de trabajo", "Puede tener cambios sin guardar en Git.", "Podrías perder trabajo.")
+        .CargoIncremental => facts(.Builds, .Regenerable, "Rust", "Incremental cache", "Cargo can rebuild it.", "The next build will take longer.")
+        .CargoDeps => facts(.Builds, .Regenerable, "Rust", "Compiled dependencies", "Cargo compiles them again. Your executables stay in place.", "The next build starts from scratch.")
+        .CargoBuild => facts(.Builds, .Regenerable, "Rust", "Intermediate files", "Cargo creates them again. Your executables stay in place.", "The next build starts from scratch.")
+        .CargoOutput => facts(.Builds, .Review, "Rust", "Rust executables", "Programs you may be using.", "The project would have to be built again.")
+        .CargoOther => facts(.Builds, .Review, "Rust", "Other files in target", "May include documentation, packages or your own files.", "It depends on what is inside.")
+        .NextWebpack => facts(.Builds, .Regenerable, "Next.js", "Webpack cache", "Next.js can rebuild it.", "The next build or dev start will take longer.")
+        .NextTurbopack => facts(.Builds, .Regenerable, "Next.js", "Turbopack cache", "Next.js can rebuild it.", "The next build or dev start will take longer.")
+        .NextCompiler => facts(.Builds, .Review, "Next.js", "Compiler cache", "Drain has no verified rule for this format yet.", "The next build will take a bit longer.")
+        .NextData => facts(.Builds, .Protected, "Next.js", "App data cache", "Stores responses or images of the app, not build output.", "Data the app had already fetched would be lost.")
+        .NextOutput => facts(.Builds, .Review, "Next.js", "Next.js build", "The build next start uses.", "The app would have to be built again before it starts.")
+        .GradleWork => facts(.Builds, .Regenerable, "Gradle", "Android intermediate files", "Gradle creates them again. Your APKs stay in place.", "The next build will take longer.")
+        .GradleBuild => facts(.Builds, .Review, "Gradle", "Gradle output", "May include APKs, installers or your own files.", "Gradle would have to build the module again.")
+        .GradleCache => facts(.Builds, .Regenerable, "Gradle", "Project cache", "Gradle creates it again.", "The next build will take longer and may download files.")
+        .DotnetObj => facts(.Builds, .Regenerable, ".NET", ".NET intermediate files", ".NET creates them again. Your executables stay in place.", "You would have to restore and build again.")
+        .DotnetOutput => facts(.Builds, .Review, ".NET", ".NET output", "May include executables or published files you use.", "You would have to restore and build again.")
+        .BloodOutput => facts(.Builds, .Protected, "Blood", "Blood executables", "Programs you may use or distribute.", "The project would have to be built again.")
+        .BloodStore => facts(.Builds, .Protected, "Blood", "Blood store", "Shared by all your projects: packages and compiled objects.", "Packages would be downloaded and everything built again.")
+        .BloodToolchain => facts(.Builds, .Protected, "Blood", "Blood compiler", "The compiler installation.", "You would have to install it again.")
+        .NodeModules => facts(.Deps, .Regenerable, "Node.js", "Installed dependencies", "The lockfile says which versions to reinstall. Changes you made by hand inside a package are lost.", "Reinstall them to use the project. Needs a connection.")
+        .PythonVenv => facts(.Deps, .Review, "Python", "Virtual environment", "May have packages installed by hand.", "The environment would have to be created and downloaded again.")
+        .NpmContent => facts(.Deps, .Regenerable, "npm", "Downloaded packages", "npm downloads them again. Shared by all your projects.", "The next installs will take longer. Needs a connection.")
+        .NpmCache => facts(.Deps, .Review, "npm", "Rest of the npm cache", "May include tools you ran with npx.", "The next installs will download again.")
+        .PnpmStore => facts(.Deps, .Review, "pnpm", "pnpm store", "Your projects link to files in here. The size may be shared.", "The next installs will download again.")
+        .PipCache => facts(.Deps, .Review, "pip", "pip cache", "Shared by all your environments.", "The next installs will download again.")
+        .AgentCache => facts(.Agents, .Review, "", "Caches and temporary files", "The agent may be using them.", "The agent creates them again if it needs them.")
+        .AgentLogs => facts(.Agents, .Review, "", "Logs", "Useful to look into past failures.", "The details of past runs would be lost.")
+        .AgentSessions => facts(.Agents, .Protected, "", "Sessions and history", "Your conversations. Drain only measures the size.", "They cannot be recreated.")
+        .AgentOther => facts(.Agents, .Protected, "", "Rest of the profile", "Includes settings, credentials or databases.", "It cannot be recreated.")
+        .WorktreeCopy => facts(.Agents, .Protected, "", "Working copy of a branch", "May have changes not committed to Git.", "You could lose work.")
     }
 }
 
-/// Solo estos tipos tienen una regla de estructura y el circuito reversible completo.
-pub fn Kind.movable(k: Kind) -> bool { k is .CargoIncremental | .NextWebpack }
+/// Only these kinds have a structure rule and the full reversible circuit.
+pub fn Kind.movable(k: Kind) -> bool { k.strict() || k.bulky() }
+
+/// Every file has a known name and is checked one by one.
+priv fn Kind.strict(k: Kind) -> bool { k is .CargoIncremental | .NextWebpack }
+
+/// They can hold hundreds of thousands of files: they are checked with the listings of each folder,
+/// only when somebody selects them.
+pub fn Kind.bulky(k: Kind) -> bool { k is .CargoDeps | .CargoBuild | .NextTurbopack | .GradleWork | .GradleCache | .DotnetObj | .NodeModules | .NpmContent }
 
 pub fn RootKind.label(k: RootKind) -> view str {
     match k {
-        .Folder => "Proyectos"
+        .Folder => "Projects"
         .T3 => "T3 Code"
         .Claude => "Claude Code"
         .Codex => "Codex"
@@ -99,7 +118,7 @@ pub fn one_of(name: str, list: [view str]) -> bool {
     false
 }
 
-/// ¿Los nombres que hay adentro alcanzan para aceptar la carpeta como ese origen?
+/// Are the names inside enough to accept the folder as that origin?
 pub fn RootKind.looks_right(k: RootKind, names: Vec<str>) -> bool {
     if k is .Folder | .T3 { return true }
     for raw in names {
@@ -125,7 +144,7 @@ priv fn digits(s: str) -> bool {
 
 priv fn version_dir(name: str) -> bool { name.starts_with("v") && digits(name[1..]) }
 
-/// Qué es cada carpeta o archivo directo de un perfil de agente. Lo desconocido queda protegido.
+/// What each direct folder or file of an agent profile is. The unknown stays protected.
 pub fn agent_child(kind: RootKind, name: str) -> Kind {
     let n = std.text.lower(name)
     if kind is .Claude {
@@ -149,7 +168,7 @@ priv fn lower_alnum(s: str) -> bool {
     true
 }
 
-/// `nombre_crate-hash`, como los crea rustc.
+/// `crate_name-hash`, as rustc creates them.
 priv fn crate_dir(name: str) -> bool {
     let at = name.len()
     while at > 0 && name.byte(at - 1) != '-' { at -= 1 }
@@ -157,7 +176,7 @@ priv fn crate_dir(name: str) -> bool {
     if name.len() - at < 8 || !lower_alnum(name[at..]) { return false }
     for i in 0..at - 1 {
         let c = name.byte(i)
-        // Los bytes altos son letras fuera de ASCII, que rustc también admite.
+        // High bytes are letters outside ASCII, which rustc also accepts.
         if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 128) { return false }
     }
     true
@@ -200,12 +219,58 @@ priv fn webpack_file(name: str) -> bool {
     n == "index" || digits(n)
 }
 
-/// ¿Este elemento es uno de los que la herramienta crea en ese lugar?
-/// `rel` es la ruta relativa a la carpeta candidata.
+priv fn has_end(name: str, ends: [view str]) -> bool {
+    for e in ends { if name.ends_with(e) { return true } }
+    false
+}
+
+priv fn compiled(name: str) -> bool {
+    has_end(name, [".d", ".rlib", ".rmeta", ".exe", ".pdb", ".dll", ".lib", ".exp", ".o", ".obj", ".so", ".a", ".dylib", ".wasm", ".dwo", ".dwp", ".ll", ".s", ".bc", ".ilk", ".def"]) || crate_dir(name)
+}
+
+/// Letters, digits and separators, like the names of Cargo packages.
+priv fn package_dir(name: str) -> bool {
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') { return false }
+    }
+    !name.is_empty()
+}
+
+priv fn turbopack(parts: Vec<str>, dir: bool) -> bool {
+    let last = parts[parts.len() - 1].clone()
+    if parts.len() == 1 && dir { return last.starts_with("v") && last.len() > 1 && digits(last[1..2]) }
+    if dir || parts.len() > 2 { return false }
+    one_of(last, ["LOG", "CURRENT"]) || has_end(last, [".sst", ".meta", ".del", ".blob"])
+}
+
+priv fn gradle_cache(first: str) -> bool {
+    digits(first[0..1]) || one_of(first, ["buildOutputCleanup", "file-system.probe", "vcs-1", "noVersion", "configuration-cache", "caches", "loom-cache", "kotlin", "checksums", "workers", "nb-cache"])
+}
+
+priv fn dotnet_obj(parts: Vec<str>, dir: bool) -> bool {
+    let first = std.text.lower(parts[0])
+    if parts.len() > 1 || dir { return one_of(first, ["debug", "release", "x64", "x86", "arm64", "anycpu", "any cpu", "generatedfiles"]) }
+    one_of(first, ["project.assets.json", "project.nuget.cache", "project.packagespec.json", "rider.project.model.nuget.info", "rider.project.restore.info"])
+        || has_end(first, [".nuget.g.props", ".nuget.g.targets", ".nuget.dgspec.json"])
+}
+
+/// Is this item one of those the tool creates in that place?
+/// `rel` is the path relative to the candidate folder.
 pub fn expected(kind: Kind, rel: str, dir: bool) -> bool {
     let parts = rel.split("\\")
     let last = parts[parts.len() - 1].clone()
+    // A repository inside is somebody's work.
+    if last == ".git" { return false }
     match kind {
+        .CargoDeps => parts.len() == 1 && !dir && compiled(last)
+        .CargoBuild => parts.len() > 1 || (dir && package_dir(last))
+        .NextTurbopack => turbopack(parts, dir)
+        .GradleWork => true
+        .GradleCache => gradle_cache(parts[0].clone())
+        .DotnetObj => dotnet_obj(parts, dir)
+        .NodeModules => parts.len() > 1 || dir || last.starts_with(".")
+        .NpmContent => one_of(parts[0].clone(), ["content-v2", "index-v5", "tmp"])
         .CargoIncremental => {
             if parts.len() == 1 { dir && crate_dir(last) }
             else if parts.len() == 2 { if dir { session_parts(last, 4) } else { last.ends_with(".lock") && session_parts(strip_end(last, ".lock").to_owned(), 3) } }
@@ -216,4 +281,27 @@ pub fn expected(kind: Kind, rel: str, dir: bool) -> bool {
         }
         _ => false
     }
+}
+
+/// First-level package folder, with its scope if it has one: `react`, `@types/node`.
+priv fn package_of(rel: str) -> Option<str> {
+    let parts = rel.split("\\")
+    if parts[0].starts_with(".") { return .None }
+    if !parts[0].starts_with("@") { return .Some(parts[0].clone()) }
+    if parts.len() > 1 { .Some("${parts[0]}\\${parts[1]}") } else { .None }
+}
+
+/// Everything in `node_modules` is a package. A folder without `package.json` may have been left by a person.
+pub fn only_packages(dirs: Vec<str>, files: (u64) -> Option<str>) -> bool {
+    let known: Set<str> = Set.new()
+    let i: u64 = 0
+    while files(i) is .Some(rel) {
+        i += 1
+        if package_of(rel) is .Some(p) {
+            let rest = rel[p.len()..].clone()
+            if rest == "\\package.json" || rest.starts_with("\\node_modules\\") { let _ = known.insert(p) }
+        }
+    }
+    for d in dirs { if package_of(d) is .Some(p) && !known.contains(p) { return false } }
+    true
 }

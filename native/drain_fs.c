@@ -1,5 +1,5 @@
-// Operaciones de disco que Blood no ofrece: abrir sin seguir enlaces, listar con identidad y
-// mover por handle. Solo ejecuta y devuelve el código de error de Windows: las reglas están en Blood.
+// Disk operations Blood does not offer: open without following links, list with identity and
+// move by handle. It only acts and returns the Windows error code: the rules are in Blood.
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -35,13 +35,13 @@ static wchar_t *units(const uint8_t *text, size_t len, size_t *out) {
     if (!w) return NULL;
     if (n) MultiByteToWideChar(CP_UTF8, 0, (const char *)text, (int)len, w, n);
     w[n] = 0;
-    // Un cero en el medio cortaría la ruta en otro lugar.
+    // A zero in the middle would cut the path somewhere else.
     if (wcslen(w) != (size_t)n) { free(w); return NULL; }
     if (out) *out = (size_t)n;
     return w;
 }
 
-// Con el prefijo \\?\ Windows toma el nombre literal, sin límite de largo ni barras comunes.
+// With the \\?\ prefix Windows takes the name literally, with no length limit and no forward slashes.
 static wchar_t *verbatim(const uint8_t *text, size_t len) {
     size_t n = 0;
     wchar_t *w = units(text, len, &n);
@@ -58,7 +58,7 @@ static wchar_t *verbatim(const uint8_t *text, size_t len) {
     return out;
 }
 
-// Copia a UTF-8 sin el prefijo. Devuelve el largo, o 0 si no entra o no se puede representar.
+// Copy to UTF-8 without the prefix. Returns the length, or 0 if it does not fit or cannot be represented.
 static size_t plain(const wchar_t *w, size_t n, uint8_t *out, size_t cap) {
     size_t at = 0;
     if (n >= 8 && !wcsncmp(w, L"\\\\?\\UNC\\", 8)) {
@@ -72,27 +72,27 @@ static size_t plain(const wchar_t *w, size_t n, uint8_t *out, size_t cap) {
     return got > 0 ? at + (size_t)got : 0;
 }
 
-// Los únicos accesos que Drain pide. No existe uno de lectura de contenido.
+// The only accesses Drain asks for. There is none that reads contents.
 static bool access_of(uint32_t kind, DWORD *access) {
     static const DWORD table[] = {
         FILE_READ_ATTRIBUTES,                                   // 0 mirar
         FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,             // 1 listar
-        FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | DELETE,    // 2 mover una carpeta
-        FILE_READ_ATTRIBUTES | DELETE,                          // 3 borrar un archivo de la cuarentena
+        FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | DELETE,    // 2 move a folder
+        FILE_READ_ATTRIBUTES | DELETE,                          // 3 delete a file in quarantine
         FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | FILE_ADD_SUBDIRECTORY | FILE_ADD_FILE | FILE_TRAVERSE, // 4 recibir
-        FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL, // 5 comprobar el dueño
+        FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL, // 5 check the owner
     };
     if (kind >= sizeof table / sizeof *table) return false;
     *access = table[kind] | SYNCHRONIZE;
     return true;
 }
 
-// Fijado: mientras siga abierto nadie puede mover ni borrar el objeto.
+// Pinned: while it stays open nobody can move or delete the object.
 static DWORD share_of(uint32_t pinned) {
     return FILE_SHARE_READ | FILE_SHARE_WRITE | (pinned ? 0 : FILE_SHARE_DELETE);
 }
 
-// Si el último tramo es un enlace, abre el enlace mismo.
+// If the last step is a link, opens the link itself.
 int32_t drain_fs_open(const uint8_t *path, size_t len, uint32_t kind, uint32_t pinned, uint64_t *out) {
     DWORD access;
     wchar_t *w = verbatim(path, len);
@@ -104,7 +104,7 @@ int32_t drain_fs_open(const uint8_t *path, size_t len, uint32_t kind, uint32_t p
     return code;
 }
 
-// Abre un hijo directo desde el handle del padre, sin volver a resolver la ruta.
+// Opens a direct child from the handle of its parent, without resolving the path again.
 int32_t drain_fs_open_child(uint64_t parent, const uint8_t *name, size_t len, uint32_t kind, uint32_t pinned, uint32_t dir, uint64_t *out) {
     DWORD access;
     size_t n = 0;
@@ -130,7 +130,7 @@ void drain_fs_close(uint64_t h) {
 
 static int64_t join(DWORD high, DWORD low) { return (int64_t)(((uint64_t)high << 32) | low); }
 
-// volumen, id, creado, modificado, tamaño, asignado, enlaces, atributos.
+// volume, id, created, modified, size, allocated, links, attributes.
 int32_t drain_fs_info(uint64_t handle, int64_t *out, size_t n) {
     if (n < 8) return ERROR_INVALID_PARAMETER;
     HANDLE h = (HANDLE)(uintptr_t)handle;
@@ -149,7 +149,7 @@ int32_t drain_fs_info(uint64_t handle, int64_t *out, size_t n) {
     return 0;
 }
 
-// Ruta real del objeto abierto, con enlaces y alias resueltos.
+// Real path of the open object, with links and aliases resolved.
 int32_t drain_fs_final_path(uint64_t handle, uint8_t *out, size_t cap, uint64_t *used) {
     wchar_t *w = malloc(MAX_PATH_UNITS * sizeof *w);
     *used = 0;
@@ -161,9 +161,9 @@ int32_t drain_fs_final_path(uint64_t handle, uint8_t *out, size_t cap, uint64_t 
     return code;
 }
 
-// Un lote de la carpeta en registros de 48 bytes más el nombre, alineados a 8:
-// largo del registro u32, atributos u32, tamaño, asignado, modificado, id, largo del nombre u32, inválido u32.
-// Devuelve ERROR_NO_MORE_FILES al terminar. `restart` vuelve a empezar la enumeración.
+// A batch of the folder in records of 48 bytes plus the name, aligned to 8:
+// record length u32, attributes u32, size, allocated, modified, id, name length u32, invalid u32.
+// Returns ERROR_NO_MORE_FILES at the end. `restart` starts the listing again.
 int32_t drain_fs_list(uint64_t handle, uint32_t restart, uint8_t *out, size_t cap, uint64_t *used) {
     __declspec(align(8)) uint8_t raw[32 * 1024];
     *used = 0;
@@ -198,8 +198,8 @@ int32_t drain_fs_list(uint64_t handle, uint32_t restart, uint8_t *out, size_t ca
     return 0;
 }
 
-// Mueve el objeto abierto adentro de `target` con ese nombre. Nunca reemplaza.
-// Origen y destino son handles: un cambio de rutas en el medio no desvía el movimiento.
+// Moves the open object into `target` with that name. Never replaces.
+// Source and target are handles: a change of paths in between cannot divert the move.
 int32_t drain_fs_move_into(uint64_t source, uint64_t target, const uint8_t *name, size_t len) {
     typedef struct { BOOLEAN replace; HANDLE root; ULONG length; WCHAR name[1]; } Rename;
     size_t n = 0;
@@ -218,13 +218,13 @@ int32_t drain_fs_move_into(uint64_t source, uint64_t target, const uint8_t *name
     return status < 0 ? (int32_t)RtlNtStatusToDosError(status) : 0;
 }
 
-// Borra el objeto abierto. Solo lo usa la purga de cuarentena.
+// Deletes the open object. Only the quarantine purge uses it.
 int32_t drain_fs_delete(uint64_t handle) {
     FILE_DISPOSITION_INFO_EX info = { .Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE };
     return SetFileInformationByHandle((HANDLE)(uintptr_t)handle, FileDispositionInfoEx, &info, sizeof info) ? 0 : last();
 }
 
-// Toma el bloqueo de un archivo sin esperar. ERROR_LOCK_VIOLATION si otro proceso lo tiene.
+// Takes the lock of a file without waiting. ERROR_LOCK_VIOLATION if another process holds it.
 int32_t drain_fs_lock(const uint8_t *path, size_t len, uint64_t *out) {
     *out = 0;
     wchar_t *w = verbatim(path, len);
@@ -243,7 +243,7 @@ int32_t drain_fs_lock(const uint8_t *path, size_t len, uint64_t *out) {
     return 0;
 }
 
-// Raíz del volumen, número de serie y si es NTFS local.
+// Volume root, serial number and whether it is local NTFS.
 int32_t drain_fs_volume(const uint8_t *path, size_t len, uint8_t *out, size_t cap, uint64_t *used, uint32_t *serial, uint32_t *local_ntfs) {
     wchar_t root[512], name[64];
     *used = 0; *serial = 0; *local_ntfs = 0;
@@ -261,13 +261,14 @@ int32_t drain_fs_volume(const uint8_t *path, size_t len, uint8_t *out, size_t ca
     return *used ? 0 : ERROR_NO_UNICODE_TRANSLATION;
 }
 
-int32_t drain_fs_space(const uint8_t *path, size_t len, uint64_t *available) {
-    ULARGE_INTEGER bytes = {0};
+int32_t drain_fs_space(const uint8_t *path, size_t len, uint64_t *available, uint64_t *total) {
+    ULARGE_INTEGER bytes = {0}, all = {0};
     wchar_t *w = verbatim(path, len);
     if (!w) return ERROR_INVALID_NAME;
-    int32_t code = GetDiskFreeSpaceExW(w, &bytes, NULL, NULL) ? 0 : last();
+    int32_t code = GetDiskFreeSpaceExW(w, &bytes, &all, NULL) ? 0 : last();
     free(w);
     *available = bytes.QuadPart;
+    *total = all.QuadPart;
     return code;
 }
 
@@ -282,7 +283,7 @@ static wchar_t *current_user(void) {
     return text;
 }
 
-// 1 si la carpeta es de este usuario, o de Administradores si se creó con permisos elevados.
+// 1 if the folder belongs to this user, or to Administrators when created with elevated rights.
 int32_t drain_fs_owned(uint64_t handle) {
     PSID owner = NULL;
     PSECURITY_DESCRIPTOR sd = NULL;
@@ -296,7 +297,7 @@ int32_t drain_fs_owned(uint64_t handle) {
     return yes;
 }
 
-// `exclusive`: solo entran este usuario y el sistema. Si no, hereda los permisos de la carpeta que la contiene.
+// `exclusive`: only this user and the system get in. Otherwise it inherits from the folder that contains it.
 int32_t drain_fs_mkdir(const uint8_t *path, size_t len, uint32_t exclusive) {
     wchar_t *w = verbatim(path, len), *me = NULL, sddl[512];
     if (!w) return ERROR_INVALID_NAME;
@@ -318,7 +319,7 @@ int32_t drain_fs_mkdir(const uint8_t *path, size_t len, uint32_t exclusive) {
     return code;
 }
 
-// Quita una carpeta solo si está vacía.
+// Removes a folder only if it is empty.
 int32_t drain_fs_rmdir(const uint8_t *path, size_t len) {
     wchar_t *w = verbatim(path, len);
     if (!w) return ERROR_INVALID_NAME;
@@ -327,7 +328,7 @@ int32_t drain_fs_rmdir(const uint8_t *path, size_t len) {
     return code;
 }
 
-// Escribe un archivo propio completo y espera a que llegue al disco antes de volver.
+// Writes a whole file of its own and waits until it reaches the disk before returning.
 int32_t drain_fs_save(const uint8_t *path, size_t len, const uint8_t *data, size_t size) {
     wchar_t *w = verbatim(path, len);
     if (!w || size > MAXDWORD) { free(w); return ERROR_INVALID_NAME; }

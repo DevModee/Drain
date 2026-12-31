@@ -1,0 +1,87 @@
+/// Finds where the projects are, so nobody has to point at folders.
+/// It looks at names a few levels deep. `drain.scan` does the measuring later.
+namespace drain.discover
+
+/// Levels below each first-level folder.
+const DEPTH: u64 = 3
+/// A library of games or photos cannot hold up the search.
+const MAX_DIRS: u64 = 3000
+
+const SYSTEM: i64 = 0x4
+
+/// Folders of Windows, of installed programs or of other users.
+priv fn foreign(name: str) -> bool {
+    if name.starts_with("$$") || name.starts_with(".") { return true }
+    drain.rules.one_of(name, [
+        "windows", "windows.old", "program files", "program files (x86)", "programdata", "users", "perflogs", "recovery", "system volume information"
+        "msocache", "appdata", "onedrivetemp", "xboxgames", "steamlibrary", "windowsapps", "wpsystem"
+    ])
+}
+
+/// Files that only show up where somebody works. An installed program can bring
+/// `package.json`, but not the lockfile of its install.
+priv fn project(items: Vec<drain.os.Item>) -> bool {
+    for i in items {
+        let n = std.text.lower(i.name)
+        if n == ".git" { return true }
+        if i.is_dir() { continue }
+        if drain.rules.one_of(n, ["cargo.toml", "package.blood", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "build.gradle", "build.gradle.kts", "pyproject.toml", "pyvenv.cfg"]) { return true }
+        if n.ends_with(".sln") || n.ends_with(".csproj") || n.ends_with(".fsproj") || n.ends_with(".vbproj") { return true }
+    }
+    false
+}
+
+priv fn list(path: str) -> Vec<drain.os.Item> needs { drain.os.Files } {
+    try {
+        let h = drain.os.open(path, .List)?
+        defer drain.os.close(h)
+        if drain.os.info(h)?.is_link() { return [] }
+        drain.os.list(h)?
+    } catch { drain.os.Fail { .. } => [] }
+}
+
+/// Is there any project inside? By levels: what is near shows up first.
+priv fn holds(path: str, cancel: std.sync.Atomic<u32>) -> bool needs { drain.os.Files } {
+    let level: Vec<str> = [path.clone()]
+    let seen: u64 = 0
+    for _ in 0..DEPTH + 1 {
+        let next: Vec<str> = []
+        for dir in level {
+            if cancel.load(.Relaxed) != 0 || seen == MAX_DIRS { return false }
+            seen += 1
+            let items = list(dir)
+            if project(items) { return true }
+            for i in items {
+                if !i.is_dir() || i.is_link() || i.odd { continue }
+                let n = std.text.lower(i.name)
+                if !n.starts_with(".") && n != "node_modules" { next.push(drain.os.join(dir, i.name)) }
+            }
+        }
+        level = move next
+    }
+    false
+}
+
+/// First-level folders of `bases` that hold projects.
+pub fn folders(bases: Vec<str>, cancel: std.sync.Atomic<u32>) -> Vec<str> needs { drain.os.Files } {
+    let out: Vec<str> = []
+    for base in bases {
+        for i in list(base) {
+            if !i.is_dir() || i.is_link() || i.odd || (i.attrs & SYSTEM) != 0 || foreign(std.text.lower(i.name)) { continue }
+            let path = drain.os.join(base, i.name)
+            if holds(path, cancel) { out.push(path) }
+        }
+    }
+    out
+}
+
+/// Discos locales donde Drain puede trabajar.
+pub fn drives() -> Vec<str> needs { drain.os.Files } {
+    let out: Vec<str> = []
+    for d in ["C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"] {
+        let root = "$d:\\"
+        let ok = try { drain.os.volume(root)?.local_ntfs } catch { drain.os.Fail { .. } => false }
+        if ok { out.push(root) }
+    }
+    out
+}

@@ -1,7 +1,7 @@
 /// Drain: diagnóstico de crecimiento de disco para proyectos, desde la bandeja de Windows.
 Package {
     name: "drain"
-    version: "0.1.0"
+    version: "0.2.0"
     src: "src"
     entry: "drain.main"
     toolchain: "0.0.28"
