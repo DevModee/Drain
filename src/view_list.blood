@@ -1,0 +1,257 @@
+/// Lista de resultados, confirmación y resultado de una operación.
+namespace drain.view_list
+
+pub fn list(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
+    let title = match s.category { .Builds => "Compilaciones", .Agents => "Agentes", .Deps => "Dependencias" }
+    drain.view.header(mut v, title, drain.text.size(s.group(s.category).bytes))
+    drain.look.gap(mut v, "g0", 10.0)
+    v.row("tools", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        pill(mut v, "size", "Tamaño", s.sort == .Size, .SortBy(.Size))
+        pill(mut v, "grow", "Crecimiento", s.sort == .Growth, .SortBy(.Growth))
+        v.space()
+        if s.choices(.Project).len() > 0 {
+            let p = drain.look.middle(mut v, if s.project.is_empty() { "Proyecto" } else { s.project.clone() }, 12.0, drain.look.MEDIUM, 86.0)
+            choice(mut v, "proj", p, s.menu == .Project, !s.project.is_empty(), .Open(.Project))
+        }
+        if s.choices(.Drive).len() > 1 || !s.drive.is_empty() { choice(mut v, "disk", if s.drive.is_empty() { "Disco" } else { s.drive.clone() }, s.menu == .Drive, !s.drive.is_empty(), .Open(.Drive)) }
+    }
+    drain.view.messages(s, mut v)
+    drain.look.gap(mut v, "g1", 9.0)
+    drain.look.rule(mut v, "l1")
+    if s.menu != .None { menu(s, mut v); return }
+    let .Some(r) = s.view.results else { return }
+    let (open, shut) = s.listed()
+    let some = for i in open { if r.rows[i].e.movable { break true } } else { false }
+    let edge = v.style(ui.Style { scroll_fade_top: 10u8 })
+    v.scroll("list", ui.Box { h: .Fill, style: edge }) { mut v =>
+        drain.look.gap(mut v, "pad", 5.0)
+        if open.is_empty() && shut.is_empty() {
+            drain.look.gap(mut v, "e0", 40.0)
+            drain.look.para(mut v, "empty", "No hay nada con esos filtros.", 12.5, drain.look.DIM)
+        }
+        let n: u64 = 0
+        for i in open { if n < s.limit { row(s, r.rows[i], some, mut v) }; n += 1 }
+        if !shut.is_empty() {
+            drain.look.gap(mut v, "g2", 12.0)
+            v.row("prot", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                drain.look.icon(mut v, "i", .Lock, 13.0, drain.look.DIM)
+                drain.look.text(mut v, "t", "Protegido. Drain solo lo mide.", 11.5, drain.look.MEDIUM, drain.look.DIM)
+            }
+            drain.look.gap(mut v, "g3", 4.0)
+            for i in shut { if n < s.limit { row(s, r.rows[i], some, mut v) }; n += 1 }
+        }
+        if n > s.limit { drain.look.link(mut v, "more", "Mostrar más. Quedan ${n - s.limit}", drain.look.SOFT, .More) }
+        drain.look.gap(mut v, "end", 8.0)
+    }
+    drain.look.rule(mut v, "l2")
+    drain.look.gap(mut v, "g4", 10.0)
+    if s.picked.is_empty() { drain.look.para(mut v, "hint", hint(some), 11.5, drain.look.DIM); return }
+    v.row("act", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        v.col("sum", ui.Box { w: drain.look.fixed(118.0) }) { mut v =>
+            drain.look.text(mut v, "a", drain.text.size(s.picked_bytes()), 13.0, drain.look.SEMI, drain.look.TEXT)
+            drain.look.text(mut v, "b", drain.text.plural(s.picked.len(), "elegido", "elegidos"), 11.5, drain.look.REGULAR, drain.look.DIM)
+        }
+        let on = s.busy == .No && !s.scanning
+        drain.look.button(mut v, "go", if s.busy == .Planning { "Comprobando" } else { "Revisar antes de mover" }, if on { .Primary } else { .Off }, 0.0, .PlanMove)
+    }
+}
+
+priv fn hint(some: bool) -> str {
+    if some { "Marcá lo que quieras mover a la cuarentena. Tocá una fila para ver el detalle." } else { "Drain no mueve nada de este grupo. Tocá una fila para ver el detalle." }
+}
+
+priv fn pill(mut v: ui.View<drain.app.Msg>, key: str, label: str, on: bool, move msg: drain.app.Msg) {
+    let base = drain.look.press(v.scope_id().child(key), 8.0, if on { .Some(drain.look.wash(0xFFFFFF, 0.12)) } else { .None })
+    let st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), ..base })
+    v.row(key, ui.Box { w: .Hug, h: drain.look.fixed(28.0), align: .Center, style: st }) { mut v =>
+        drain.look.text(mut v, "t", label, 12.0, drain.look.MEDIUM, if on { drain.look.TEXT } else { drain.look.DIM })
+    }
+    v.on_click(move msg)
+    v.describe_radio(on)
+    v.describe_label("Ordenar por $label")
+}
+
+priv fn choice(mut v: ui.View<drain.app.Msg>, key: str, label: str, open: bool, set: bool, move msg: drain.app.Msg) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(9.0, 0.0), ..drain.look.press(v.scope_id().child(key), 8.0, if open { .Some(drain.look.wash(0xFFFFFF, 0.12)) } else { .None }) })
+    v.row(key, ui.Box { w: .Hug, h: drain.look.fixed(28.0), align: .Center, gap: 5.0, style: st }) { mut v =>
+        drain.look.text(mut v, "t", label, 12.0, drain.look.MEDIUM, if set { drain.look.TEXT } else { drain.look.DIM })
+        drain.look.icon(mut v, "i", if open { .Up } else { .Down }, 10.0, drain.look.DIM)
+    }
+    v.on_click(move msg)
+    v.describe_label("Filtrar por $label")
+}
+
+priv fn menu(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
+    let project = s.menu == .Project
+    let now = if project { s.project.clone() } else { s.drive.clone() }
+    v.scroll("menu", ui.Box { h: .Fill, gap: 1.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+        option(mut v, "all", if project { "Todos los proyectos" } else { "Todos los discos" }, now.is_empty(), if project { .Project("") } else { .Drive("") })
+        for c in s.choices(s.menu) { option(mut v, "c-$c", c, now == c, if project { .Project(c.clone()) } else { .Drive(c.clone()) }) }
+    }
+}
+
+priv fn option(mut v: ui.View<drain.app.Msg>, key: str, label: str, on: bool, move msg: drain.app.Msg) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), ..drain.look.press(v.scope_id().child(key), 8.0) })
+    v.row(key, ui.Box { h: drain.look.fixed(36.0), align: .Center, gap: 9.0, style: st }) { mut v =>
+        let cut = drain.look.middle(mut v, label, 12.5, drain.look.MEDIUM, 310.0)
+        drain.look.text(mut v, "t", cut, 12.5, drain.look.MEDIUM, if on { drain.look.TEXT } else { drain.look.SOFT })
+        v.space()
+        if on { drain.look.icon(mut v, "i", .Check, 13.0, drain.look.HOT) }
+    }
+    v.on_click(move msg)
+    v.describe_radio(on)
+    v.describe_label(label)
+}
+
+/// `indent` deja lugar para la marca, así las filas que no se mueven quedan alineadas con las otras.
+priv fn row(s: drain.app.State, r: drain.engine.Row, indent: bool, mut v: ui.View<drain.app.Msg>) {
+    let open = s.expanded == r.id
+    let picked = drain.app.has(s.picked, r.id)
+    let box = v.style(ui.Style { radius: 9.0, bg: if open { .Some(drain.look.wash(0xFFFFFF, 0.05)) } else { .None } })
+    v.col("r-${r.e.key}", ui.Box { style: box }) { mut v =>
+        v.row("h", ui.Box { align: .Center }) { mut v =>
+            if r.e.movable {
+                let st = v.style(drain.look.press(v.scope_id().child("pick"), 8.0))
+                v.col("pick", ui.Box { w: drain.look.fixed(32.0), h: drain.look.fixed(40.0), align: .Center, justify: .Center, style: st }) { mut v => drain.look.check(mut v, "c", picked, drain.look.HOT) }
+                v.on_click(.Pick(r.id.clone()))
+                v.describe_switch(picked)
+                v.describe_label("Elegir ${r.e.project} ${r.e.short}")
+            } else if indent { v.spacer("pick", drain.look.fixed(32.0), drain.look.fixed(1.0)) }
+            let st = v.style(ui.Style { pad: ui.Insets { left: if indent { 4.0 } else { 7.0 }, top: 7.0, right: 7.0, bottom: 7.0 }, ..drain.look.press(v.scope_id().child("open"), 9.0) })
+            v.row("open", ui.Box { align: .Center, gap: 8.0, style: st }) { mut v =>
+                let room: f32 = if indent { 206.0 } else { 236.0 }
+                v.col("t", ui.Box { gap: 1.0 }) { mut v =>
+                    let title = if r.e.project.is_empty() { r.e.kind.facts().title.to_owned() } else { r.e.owner() }
+                    let a = drain.look.middle(mut v, title, 13.0, drain.look.MEDIUM, room)
+                    let b = drain.look.middle(mut v, "${r.e.tool} · ${r.e.short}", 11.5, drain.look.REGULAR, room)
+                    drain.look.text(mut v, "a", a, 13.0, drain.look.MEDIUM, drain.look.TEXT)
+                    drain.look.text(mut v, "b", b, 11.5, drain.look.REGULAR, drain.look.DIM)
+                }
+                v.col("n", ui.Box { w: .Hug, align: .End, gap: 1.0 }) { mut v =>
+                    drain.look.text(mut v, "a", drain.text.size(r.e.allocated), 13.0, drain.look.MEDIUM, drain.look.TEXT)
+                    if r.delta is .Some(d) && d.bytes != 0 { drain.look.text(mut v, "b", if d.is_new { "Nuevo" } else { drain.text.change(d.bytes) }, 11.5, drain.look.REGULAR, if d.bytes > 0 { 0xFF9B7D } else { drain.look.DIM }) }
+                    else if !r.e.complete { drain.look.text(mut v, "b", "Parcial", 11.5, drain.look.REGULAR, drain.look.AMBER) }
+                }
+            }
+            v.on_click(.Expand(r.id.clone()))
+            v.describe_label("Detalle de ${r.e.project} ${r.e.short}, ${drain.text.size(r.e.allocated)}")
+        }
+        if open { detail(s, r, mut v) }
+    }
+}
+
+priv fn fact(mut v: ui.View<drain.app.Msg>, key: str, name: str, value: str) {
+    if value.is_empty() { return }
+    v.row(key, ui.Box { gap: 10.0 }) { mut v =>
+        let st = v.style(ui.Style { font: ui.Font { size_pt: 11.5, face: drain.look.REGULAR, explicit_face: true, line_height: 17.0 }, color: .Some(drain.look.rgb(drain.look.DIM)) })
+        v.text_box("k", name, drain.look.fixed(74.0), .Hug, st)
+        drain.look.para(mut v, "v", value, 11.5, drain.look.SOFT)
+    }
+}
+
+priv fn detail(s: drain.app.State, r: drain.engine.Row, mut v: ui.View<drain.app.Msg>) {
+    let f = r.e.kind.facts()
+    v.col("d", ui.Box { gap: 5.0, pad: ui.Insets { left: 10.0, top: 3.0, right: 10.0, bottom: 8.0 } }) { mut v =>
+        let safety = match r.e.safety { .Regenerable => "Se puede regenerar", .Review => "Para revisar", .Protected => "Protegido" }
+        fact(mut v, "a", "Qué es", "${f.title}. $safety.")
+        fact(mut v, "b", "Evidencia", r.e.evidence)
+        fact(mut v, "c", "Riesgo", f.reason)
+        fact(mut v, "e", "Si lo borrás", f.cost)
+        if !r.e.origin.is_empty() { fact(mut v, "f", "Origen", if r.e.estimated { "${r.e.origin}, estimado por la ubicación" } else { r.e.origin.clone() }) }
+        if r.delta is .Some(d) { fact(mut v, "g", "Cambio", drain.view.growth(d)) }
+        fact(mut v, "h", "Contenido", "${drain.text.plural(r.e.files, "archivo", "archivos")}, último cambio ${drain.text.ago(s.now - r.e.newest)}")
+        if r.e.movable && r.e.recoverable != r.e.allocated { fact(mut v, "i", "Recuperable", "${drain.text.size(r.e.recoverable)}. El resto lo comparten otros archivos.") }
+        if !r.e.movable { fact(mut v, "j", "No se mueve", if r.e.blocked.is_empty() { "Este tipo solo tiene diagnóstico." } else { "En este momento ${r.e.blocked}." }) }
+        fact(mut v, "k", "Ruta", r.e.path)
+        v.row("act", ui.Box { gap: 4.0, pad: ui.Insets { left: 0.0, top: 3.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            drain.look.link(mut v, "see", "Abrir ubicación", drain.look.TEXT, .Reveal(r.id.clone()))
+            drain.look.link(mut v, "ex", "Excluir", drain.look.TEXT, .Exclude(r.id.clone()))
+        }
+    }
+}
+
+// Confirmación
+
+pub fn review(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
+    let .Some(p) = s.plan else { return }
+    let purge = p.kind == .Purge
+    let running = s.busy != .No
+    drain.view.header(mut v, if purge { "Vaciar cuarentena" } else { "Mover a cuarentena" }, drain.text.size(p.bytes))
+    drain.view.messages(s, mut v)
+    drain.look.gap(mut v, "g0", 9.0)
+    drain.look.para(mut v, "what", if purge { "Se borran para siempre de este disco. No pasan por la papelera y Drain no puede recuperarlas." }
+        else { "Cada carpeta se mueve entera a la cuarentena de Drain, en el mismo disco. El espacio se libera recién cuando la vacíes. Hasta entonces podés restaurarla." }, 12.0, drain.look.SOFT)
+    drain.look.gap(mut v, "g1", 10.0)
+    drain.look.rule(mut v, "l1")
+    v.scroll("items", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.xy(2.0, 11.0) }) { mut v =>
+        for i in 0..p.items.len() {
+            let it = p.items[i]
+            v.col("i$i", ui.Box { gap: 2.0 }) { mut v =>
+                v.row("a", ui.Box { gap: 8.0 }) { mut v =>
+                    let name = drain.look.middle(mut v, if it.project.is_empty() { it.short.clone() } else { "${it.project} · ${it.short}" }, 13.0, drain.look.MEDIUM, 270.0)
+                    drain.look.text(mut v, "n", name, 13.0, drain.look.MEDIUM, if it.blocked.is_empty() { drain.look.TEXT } else { drain.look.DIM })
+                    v.space()
+                    drain.look.text(mut v, "s", drain.text.size(it.bytes), 13.0, drain.look.MEDIUM, if it.blocked.is_empty() { drain.look.TEXT } else { drain.look.DIM })
+                }
+                drain.look.para(mut v, "p", it.path, 11.5, drain.look.DIM)
+                if !it.blocked.is_empty() { drain.look.para(mut v, "b", "Se omite: ${it.blocked}.", 11.5, drain.look.AMBER) }
+                else if !purge { drain.look.para(mut v, "c", it.kind.facts().cost.to_owned(), 11.5, drain.look.SOFT) }
+            }
+        }
+    }
+    drain.look.rule(mut v, "l2")
+    drain.look.gap(mut v, "g2", 10.0)
+    if purge {
+        let st = v.style(ui.Style { pad: ui.Insets.xy(6.0, 6.0), ..drain.look.press(v.scope_id().child("sure"), 8.0) })
+        v.row("sure", ui.Box { gap: 10.0, align: .Center, style: st }) { mut v =>
+            drain.look.check(mut v, "c", s.understood, 0xE8434F)
+            drain.look.text(mut v, "t", "Entiendo que no se puede deshacer", 12.5, drain.look.MEDIUM, drain.look.TEXT)
+        }
+        v.on_click(.Understood)
+        v.describe_switch(s.understood)
+        v.describe_label("Entiendo que no se puede deshacer")
+        drain.look.gap(mut v, "g3", 8.0)
+    }
+    v.row("act", ui.Box { gap: 9.0 }) { mut v =>
+        drain.look.button(mut v, "no", "Cancelar", if running { .Off } else { .Plain }, 110.0, .Back)
+        let ready = p.count > 0 && !running && (!purge || s.understood)
+        let label = if running { if purge { "Vaciando" } else { "Moviendo" } }
+            else if purge { "Borrar ${drain.text.plural(p.count, "carpeta", "carpetas")} para siempre" }
+            else { "Mover ${drain.text.plural(p.count, "carpeta", "carpetas")}" }
+        drain.look.button(mut v, "yes", label, if !ready { .Off } else if purge { .Danger } else { .Primary }, 0.0, .Confirm)
+    }
+}
+
+pub fn report(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
+    let .Some(r) = s.report else { return }
+    let purge = r.kind == .Purge
+    let none = r.done.is_empty()
+    drain.view.header(mut v, if none { "No se cambió nada" } else if purge { "Espacio liberado" } else { "En cuarentena" }, if none { "" } else { drain.text.size(r.bytes) })
+    drain.look.gap(mut v, "g0", 9.0)
+    drain.look.para(mut v, "what", if none { "Cada carpeta quedó en su lugar. Abajo está el motivo." }
+        else if purge { "${if r.done.len() == 1 { "Se borró 1 carpeta" } else { "Se borraron ${r.done.len()} carpetas" }} de la cuarentena." }
+        else { "${if r.done.len() == 1 { "Se movió 1 carpeta" } else { "Se movieron ${r.done.len()} carpetas" }}. El espacio sigue ocupado hasta que vacíes la cuarentena. Desde ahí también se restaura." }, 12.0, drain.look.SOFT)
+    drain.look.gap(mut v, "g1", 10.0)
+    drain.look.rule(mut v, "l1")
+    v.scroll("items", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.xy(2.0, 11.0) }) { mut v =>
+        for i in 0..r.done.len() { result(mut v, "d$i", r.done[i], true) }
+        for i in 0..r.skipped.len() { result(mut v, "s$i", r.skipped[i], false) }
+    }
+    drain.look.gap(mut v, "g2", 10.0)
+    v.row("act", ui.Box { gap: 9.0 }) { mut v =>
+        drain.look.button(mut v, "held", "Ver cuarentena", .Plain, 0.0, .Go(.Held))
+        drain.look.button(mut v, "ok", "Listo", .Primary, 0.0, .Go(.Home))
+    }
+}
+
+priv fn result(mut v: ui.View<drain.app.Msg>, key: str, d: drain.engine.Done, ok: bool) {
+    v.row(key, ui.Box { gap: 9.0 }) { mut v =>
+        drain.look.icon(mut v, "i", if ok { .Check } else { .Alert }, 14.0, if ok { drain.look.HOT } else { drain.look.AMBER })
+        v.col("t", ui.Box { gap: 1.0 }) { mut v =>
+            let name = drain.look.middle(mut v, if d.project.is_empty() { d.short.clone() } else { "${d.project} · ${d.short}" }, 12.5, drain.look.MEDIUM, 250.0)
+            drain.look.text(mut v, "a", name, 12.5, drain.look.MEDIUM, drain.look.TEXT)
+            if !ok { drain.look.para(mut v, "b", "Se omitió: ${d.reason}.", 11.5, drain.look.AMBER) }
+        }
+        if ok { drain.look.text(mut v, "s", drain.text.size(d.bytes), 12.5, drain.look.MEDIUM, drain.look.TEXT) }
+    }
+}
