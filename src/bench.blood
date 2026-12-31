@@ -1,0 +1,137 @@
+/// Mide el análisis con un árbol sintético de 10.000 archivos y 10 cambios conocidos por pasada.
+/// `drain-bench CARPETA`: usa una carpeta nueva adentro de la indicada y la borra al terminar.
+/// Cada pasada se compara con la suma directa de los tamaños, hecha sin el código de Drain.
+namespace drain.bench
+
+const PROJECTS: u64 = 10
+const FILES: u64 = 1000
+const PASSES: u64 = 5
+/// Drain no lista restos de menos de 16 KB. Con este tamaño, cada carpeta del árbol tiene su fila.
+const VISIBLE: u64 = 20_000
+const CRATE: str = "probe-02m2kwlge0wf9\\s-hpl67be6wl-1e4vx32-3ukhb8d54wsqndhyy0i80fk0r"
+
+priv fn put(path: str, size: u64) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write(path, Vec.filled(size, 7))? }
+
+/// Mitad proyectos de Rust, mitad de Next.js, con los archivos repartidos en carpetas de cien.
+priv fn plant(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let trees: Vec<str> = []
+    for p in 0..PROJECTS {
+        let at = "$root\\proyecto-$p"
+        let deep = if p % 2 == 0 { "$at\\target\\debug\\incremental\\$CRATE" } else { "$at\\.next\\cache\\webpack\\client-development" }
+        std.sys.Fs.make_dir_all(deep)?
+        let own: u64 = 0
+        if p % 2 == 0 {
+            put("$at\\Cargo.toml", 40)?
+            put("$at\\target\\CACHEDIR.TAG", 177)?
+            put("$at\\target\\.rustc_info.json", VISIBLE)?
+            trees.push("$at\\target")
+            own = 3
+        } else {
+            put("$at\\package.json", 80)?
+            put("$at\\next.config.mjs", 30)?
+            put("$at\\.next\\BUILD_ID", VISIBLE)?
+            trees.push("$at\\.next")
+            own = 3
+        }
+        let made = own
+        while made < FILES {
+            let dir = "$deep\\c${made / 100}"
+            std.sys.Fs.make_dir_all(dir)?
+            while made < FILES {
+                put("$dir\\f$made.bin", 200 + (made * 37 + p * 101) % 9000)?
+                made += 1
+                if made % 100 == 0 { break }
+            }
+        }
+    }
+    trees
+}
+
+/// Archivos y bytes de una carpeta, preguntándole a Windows por cada archivo.
+priv fn sum(dir: str) -> (u64, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (files, bytes): (u64, u64) = (0, 0)
+    for e in std.sys.Fs.list(dir)? {
+        let path = "$dir\\${e.name}"
+        if e.kind == .Dir {
+            let (f, b) = sum(path)?
+            files += f
+            bytes += b
+        } else {
+            files += 1
+            bytes += std.sys.Fs.stat(path)?.len
+        }
+    }
+    (files, bytes)
+}
+
+/// Diez cambios: cuatro archivos crecen, tres aparecen y tres desaparecen. Devuelve la diferencia de bytes.
+priv fn change(root: str, pass: u64) -> i64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let delta: i64 = 0
+    let deep = "$root\\proyecto-0\\target\\debug\\incremental\\$CRATE"
+    let web = "$root\\proyecto-1\\.next\\cache\\webpack\\client-development"
+    for i in 0..4u64 {
+        let path = "$deep\\c2\\f${200 + pass * 10 + i}.bin"
+        let was = std.sys.Fs.stat(path)?.len
+        put(path, was + 50_000)?
+        delta += 50_000
+    }
+    for i in 0..3u64 {
+        put("$web\\nuevo-$pass-$i.bin", 12_345)?
+        delta += 12_345
+        let path = "$web\\c3\\f${300 + pass * 10 + i}.bin"
+        delta = delta - std.sys.Fs.stat(path)?.len.to_i64()
+        std.sys.Fs.remove(path)?
+    }
+    delta
+}
+
+priv fn logical(g: drain.engine.Engine) -> (u64, u64) needs { std.sys.Fs } {
+    let (files, bytes): (u64, u64) = (0, 0)
+    if g.view().results is .Some(r) { for x in r.rows { files += x.e.files; bytes += x.e.logical } }
+    (files, bytes)
+}
+
+priv fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+priv fn ms(ns: u64) -> str { "${ns / 1_000_000},${ns / 100_000 % 10} ms" }
+
+priv fn measure(root: str) needs { drain.os.Files, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { std.sys.IoError, drain.store.Problem } {
+    let dev = "$root\\dev"
+    let trees = plant(dev)?
+    let g = drain.engine.open(drain.engine.Config { data: "$root\\datos", quiet_ms: 0, drives: false })?
+    g.add_root(dev, .Folder)?
+    let cancel = std.sync.Atomic.new(0u32)
+    let times: Vec<u64> = []
+    let last: i64 = 0
+    for pass in 0..PASSES + 1 {
+        let delta = if pass == 0 { 0 } else { change(dev, pass)? }
+        let start = std.sys.Clock.now()
+        let _ = g.scan(cancel, now(), { _ => () })?
+        let took = std.sys.Clock.now() - start
+        let (files, bytes): (u64, u64) = (0, 0)
+        for t in trees { let (f, b) = sum(t)?; files += f; bytes += b }
+        let (seen_files, seen) = logical(g)
+        let same = seen == bytes && seen_files == files && (pass == 0 || seen.to_i64() - last == delta)
+        last = seen.to_i64()
+        std.sys.Stdio.write_out("${if pass == 0 { "primer análisis" } else { "pasada $pass" }}: ${ms(took)}, $files archivos, $bytes bytes, ${if pass == 0 { "" } else { "cambio $delta, " }}${if same { "coincide" } else { "NO COINCIDE (Drain vio $seen en $seen_files archivos)" }}\n")?
+        if !same { fail drain.store.Problem { why: "La medición no coincide con la suma directa." } }
+        if pass > 0 { times.push(took) }
+    }
+    times.sort()
+    std.sys.Stdio.write_out("mediana ${ms(times[PASSES / 2])}, mínimo ${ms(times[0])}, máximo ${ms(times[PASSES - 1])}\n")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let args = std.os.args()
+        if args.len() != 1 { std.sys.Stdio.eprintln("Uso: drain-bench CARPETA"); return 2 }
+        let root = "${args[0]}\\drain-bench-${now()}"
+        let code: u8 = 0
+        measure(root) catch {
+            drain.store.Problem { why } => { std.sys.Stdio.eprintln(why); code = 1 }
+            f => { std.sys.Stdio.eprintln("$f"); code = 1 }
+        }
+        std.sys.Fs.remove_tree(root) catch { f => { std.sys.Stdio.eprintln("No se pudo borrar $root: $f"); code = 1 } }
+        code
+    }
+}
