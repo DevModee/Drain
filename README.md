@@ -53,13 +53,14 @@ The made-up profile reserves about 6 GB. `-Scale 0.1` makes it a tenth of that.
 
 | | Result | Target |
 | --- | --- | --- |
-| Executable | 2.8 MB | under 10 MB |
-| Memory in the tray, panel never opened | 1.7 MB (6.9 MB committed) | under 15 MB |
-| Memory in the tray, after using the panel | 1.1 MB (15.4 MB committed) | under 15 MB |
-| Idle CPU, before and after using the panel | 0.002 % and 0.004 % | under 0.1 % |
-| First opening | 99 ms | |
-| Reopening within 30 seconds, median of 10 | 2.7 ms (2.4 to 2.9) | under 100 ms |
-| Reopening after that, median of 5 | 77 ms (75 to 88) | under 100 ms |
+| Executable | 2.9 MB | under 10 MB |
+| Memory in the tray, panel never opened | 1.8 MB (7.0 MB committed) | under 15 MB |
+| Memory in the tray, after using the panel | 1.2 MB (15.3 MB committed) | under 15 MB |
+| Idle CPU, before and after using the panel | 0.00 % and 0.00 % | under 0.1 % |
+| Idle CPU with the panel open | 0.01 % | under 0.1 % |
+| First opening | 89 ms | |
+| Reopening within 30 seconds, median of 10 | 2.7 ms (2.6 to 3.4) | under 100 ms |
+| Reopening after that, median of 5 | 70 ms (65 to 71) | under 100 ms |
 | First scan of 10,000 files | 288 ms | |
 | Later scans with 10 changes, median of 5 | 242 ms (232 to 247) | under 1 s |
 
@@ -106,6 +107,6 @@ blood test
 blood build drain.main -o dist-release/drain.exe
 ```
 
-`tools/release.ps1` runs all of them and writes the version and SHA-256 files. It sets `BLOOD_CPU=generic`, since Blood targets AVX2 by default.
+`tools/release.ps1` runs all of them and writes the version and SHA-256 files. Its executable runs on any Windows 11 PC: it sets `BLOOD_CPU=generic`, since Blood targets AVX2 by default, and links in the Visual C++ runtime. A plain `blood build` needs both on the PC that runs it.
 
 The tests create their own folders and never read your profile. One of them moves a folder between disks and only covers that case when `DRAIN_PRUEBA_OTRO_DISCO` names an empty folder on a second disk.
