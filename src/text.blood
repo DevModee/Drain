@@ -1,0 +1,57 @@
+/// Cómo se escriben tamaños, fechas y cantidades.
+namespace drain.text
+
+/// Número y unidad por separado: `("24,8", "GB")`.
+pub fn parts(bytes: u64) -> (str, str) {
+    let units = ["B", "KB", "MB", "GB", "TB"]
+    let whole = bytes
+    let tenths: u64 = 0
+    let u: u64 = 0
+    let v = bytes.to_f64()
+    while v >= 999.5 && u < 4 { v = v / 1024.0; u += 1 }
+    if u == 0 { return ("$bytes", "B") }
+    // Un decimal solo cuando dice algo.
+    let t = (v * 10.0 + 0.5).to_u64()
+    whole = t / 10
+    tenths = t % 10
+    if u >= 3 || whole < 10 { ("$whole,$tenths", units[u].clone()) } else { ("${(v + 0.5).to_u64()}", units[u].clone()) }
+}
+
+pub fn size(bytes: u64) -> str {
+    let (n, u) = parts(bytes)
+    "$n $u"
+}
+
+/// `+1,2 GB` o `−300 MB`.
+pub fn change(bytes: i64) -> str { if bytes < 0 { "−${size((0 - bytes).to_u64())}" } else { "+${size(bytes.to_u64())}" } }
+
+pub fn count(n: u64) -> str {
+    let s = "$n"
+    let out = ""
+    for i in 0..s.len() {
+        if i > 0 && (s.len() - i) % 3 == 0 { out.push(".") }
+        out.push(s[i..i + 1])
+    }
+    out
+}
+
+pub fn plural(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "${count(n)} $many" } }
+
+/// Tiempo transcurrido, para decir qué tan viejo es un dato.
+pub fn ago(ms: i64) -> str {
+    let m = ms / 60_000
+    if m < 1 { "recién" }
+    else if m < 60 { "hace $m min" }
+    else if m < 1440 { "hace ${m / 60} h" }
+    else if m < 2880 { "ayer" }
+    else { "hace ${m / 1440} días" }
+}
+
+/// Intervalo real entre dos mediciones.
+pub fn span(ms: i64) -> str {
+    let m = ms / 60_000
+    if m < 1 { "menos de 1 min" }
+    else if m < 60 { "$m min" }
+    else if m < 1440 { "${m / 60} h" }
+    else { plural((m / 1440).to_u64(), "día", "días") }
+}
