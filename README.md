@@ -5,17 +5,17 @@
   </picture>
 </p>
 
-Drain is a Windows tray app that finds the build caches and dependencies your projects left on every drive, and lets you pick what to clean.
+Drain is a tray app for Windows, macOS and Linux that finds the build caches and dependencies your projects left on every drive, and lets you pick what to clean.
 
 [![Written in Blood](https://img.shields.io/badge/Written_in-Blood-a31d32?style=flat-square)](src/main.blood)
 
 <p align="center">
   <img src="docs/img/panel.png" width="264" alt="List of projects with their logos and sizes, two of them selected">
-  <img src="docs/img/review.png" width="264" alt="Review with 1.4 GB in 4 folders, what happens afterwards and each path">
-  <img src="docs/img/quarantine.png" width="264" alt="Four folders in quarantine, each with a restore button">
+  <img src="docs/img/review.png" width="264" alt="Review with 1.2 GB in 4 folders, what happens afterwards and each path">
+  <img src="docs/img/freeing.png" width="264" alt="An orb of characters breaking apart while folders are deleted, with the ones left below">
 </p>
 
-<p align="center"><sub>Real captures of version 0.2.0 on a made-up profile from <code>tools/demo.ps1</code>.</sub></p>
+<p align="center"><sub>Real captures of version 0.3.0 on Windows, on a made-up profile from <code>tools/demo.ps1</code>.</sub></p>
 
 ## What it does
 
@@ -27,7 +27,7 @@ Open it and it finds your projects on every local drive. You get one list, large
 | Next.js | The webpack and Turbopack caches |
 | Node.js | `node_modules` with a `package.json` and a lockfile next to it, from npm, pnpm, Yarn or Bun |
 | npm | Downloaded packages |
-| Gradle | `build\intermediates` and the project `.gradle`. The APKs stay. |
+| Gradle | `build/intermediates` and the project `.gradle`. The APKs stay. |
 | .NET | `obj` |
 
 Everything else is only measured: executables, build outputs, Python environments, the pnpm and pip caches, agent worktrees, and the Claude Code and Codex profiles. Drain compares scans too, so you can see what grew.
@@ -38,11 +38,25 @@ A folder named `build` or `cache` proves nothing on its own. Drain looks for the
 
 Cleaning moves the folders to a quarantine on the same drive. From there you either restore them or delete them for good to free the space, which asks for its own confirmation. Restoring works after a restart and never overwrites a folder that came back. Drain never empties the quarantine for you.
 
+Moving and deleting go on with the panel closed. The tray says what is left, a notice tells you when it is done, and Stop leaves the rest where it was.
+
 Every move checks the folder again by handle, right before acting: same volume, same file ID, and the same files as in the review. A record is written before and after, so an interrupted operation is settled on the next start.
 
 ## Run it
 
-[Build](#build-and-test) `drain.exe` and open it. It needs Windows 11 x64 and nothing else. There is no installer, and Drain makes no network requests. The interface is in English, with Spanish in Settings.
+Download it from [Releases](https://github.com/DevModee/Drain/releases/latest) or [build it](#build-and-test).
+
+| System | File | How to open it |
+| --- | --- | --- |
+| Windows 11 x64 | `drain.exe` | Open it. There is no installer. |
+| macOS 15 or later, Apple Silicon | `drain-*-macos-arm64.zip` | Unzip it and move Drain to Applications. |
+| Linux x86_64 | `drain-*-linux-x86_64.tar.gz` | Unpack it and run `./install.sh`, or `./drain` in place. |
+
+Linux needs glibc 2.38 or later (Ubuntu 24.04, Fedora 39), a Vulkan driver and a tray. KDE has one, and GNOME uses the AppIndicator extension that Ubuntu includes. Without a tray, open Drain again to show the panel.
+
+The macOS and Linux builds are experimental. Every push builds them, runs the tests and opens the panel on a [clean machine](.github/workflows/ci.yml), but nobody has used them daily yet. None of the downloads is signed with a paid certificate, so Windows and macOS warn you the first time.
+
+Drain makes no network requests. The interface is in English, with Spanish in Settings.
 
 The [guide](docs/GUIDE.md) covers the quarantine, hiding folders, uninstalling and the current limits. It is also available [in Spanish](docs/GUIA.md). To try Drain without pointing it at real folders:
 
@@ -51,26 +65,26 @@ The [guide](docs/GUIDE.md) covers the quarantine, hiding folders, uninstalling a
 .\drain.exe --data D:\drain-demo\data --home D:\drain-demo\home
 ```
 
-The made-up profile takes about 7 GB. `-Scale 0.1` makes it a tenth of that.
+The made-up profile takes about 7 GB. `-Scale 0.1` makes it a tenth of that. On macOS and Linux, `tools/demo.sh /tmp/drain-demo` creates a smaller one.
 
 ## Results
 
 | | Result | Target |
 | --- | --- | --- |
-| Executable | 3.0 MB | under 10 MB |
+| Executable | 3.05 MB | under 10 MB |
 | Memory in the tray, panel never opened | 1.8 MB (7.0 MB committed) | under 15 MB |
-| Memory in the tray, after using the panel | 1.7 MB (16.6 MB committed) | under 15 MB |
+| Memory in the tray, after using the panel | 1.2 MB (15.6 MB committed) | under 15 MB |
 | Idle CPU, before and after using the panel | 0.00 % and 0.00 % | under 0.1 % |
 | Idle CPU with the panel open | 0.01 % | under 0.1 % |
-| First opening | 95 ms | |
-| Reopening within 30 seconds, median of 10 | 2.7 ms (2.6 to 3.0) | under 100 ms |
-| Reopening after that, median of 5 | 83 ms (80 to 83) | under 100 ms |
-| First scan of 10,000 files | 320 ms | |
-| Later scans with 10 changes, median of 5 | 272 ms (270 to 278) | under 1 s |
+| First opening | 103 ms | |
+| Reopening within 30 seconds, median of 10 | 3.2 ms (2.7 to 4.9) | under 100 ms |
+| Reopening after that, median of 5 | 97 ms (95 to 115) | under 100 ms |
+| First scan of 10,000 files | 281 ms | |
+| Later scans with 10 changes, median of 5 | 234 ms (222 to 243) | under 1 s |
 
 The panel stays ready for 30 seconds after it closes and uses 82 MB while open or ready. Then the window and its graphics memory are released.
 
-Measured on 31 December 2026 with the release build of 0.2.0 and Blood 0.0.28. Ryzen 5 5600G (12 threads), 16 GB, integrated Radeon with driver 31.0.21925.1001, Windows 11 build 26200, SATA SSD.
+Measured on 31 December 2026 with the release build of 0.3.0 and Blood 0.0.28. Ryzen 5 5600G (12 threads), 16 GB, integrated Radeon with driver 31.0.21925.1001, Windows 11 build 26200, SATA SSD.
 
 - Memory is the private working set after 60 seconds of rest. Drain hands unused pages back to Windows when the panel closes, so the private committed figure is listed too.
 - Idle CPU is process time over 60 seconds, divided by all 12 threads.
@@ -91,18 +105,18 @@ blood build drain.bench.main -o build/drain-bench.exe
 
 The rules, the scanner, the quarantine, the stored state and the interface are Blood, and the window uses Blood's own `ui` package. The entry point is [src/main.blood](src/main.blood).
 
-Two C files are linked into the same executable, because some Win32 calls need callbacks or structures that are simpler to handle there:
+Two native files are linked into the same executable, because some system calls need callbacks or structures that are simpler to handle there:
 
-- [native/drain_shell.c](native/drain_shell.c): tray icon, single instance, context menu, panel position, start with Windows.
-- [native/drain_fs.c](native/drain_fs.c): opening, listing, moving and deleting by handle, without following links.
+- The shell: tray icon, single instance, menu, notices, panel position and start at sign in. [Win32](native/drain_shell.c), [AppKit](native/drain_shell_mac.m) and [D-Bus](native/drain_shell_linux.c).
+- The disk: opening, listing, moving and deleting by handle, without following links. [Windows](native/drain_fs.c), and [macOS and Linux](native/drain_fs_unix.c).
 
 Neither decides what can be cleaned. The manifest lists each C function Blood may call.
 
-The panel is drawn by WARP, the software renderer included in Windows. On the test machine, the graphics driver kept a thread spinning and 124 MB in use after the window closed. `BLOOD_UI_PREFER_WARP=0` uses the graphics card.
+On Windows the panel is drawn by WARP, the software renderer the system includes. On the test machine, the graphics driver kept a thread spinning and 124 MB in use after the window closed. `BLOOD_UI_PREFER_WARP=0` uses the graphics card.
 
 ## Build and test
 
-You need [Blood](https://github.com/anomalyco/blood) 0.0.28 and its Windows build tools.
+You need [Blood](https://github.com/anomalyco/blood) 0.0.28 and its build tools for your system.
 
 ```powershell
 blood check
@@ -111,7 +125,9 @@ blood test
 blood build drain.main -o dist-release/drain.exe
 ```
 
-`tools/release.ps1` runs all of them and writes the version and SHA-256 files. Its executable runs on any Windows 11 PC: it sets `BLOOD_CPU=generic`, since Blood targets AVX2 by default, and links in the Visual C++ runtime. A plain `blood build` needs both on the PC that runs it.
+On Windows, `tools/release.ps1` runs all of them and writes the version and SHA-256 files. Its executable runs on any Windows 11 PC: it sets `BLOOD_CPU=generic`, since Blood targets AVX2 by default, and links in the Visual C++ runtime. A plain `blood build` needs both on the PC that runs it.
+
+The [workflow](.github/workflows/ci.yml) has the packages and commands for macOS and Linux. There, `tools/pack_macos.sh` and `tools/pack_linux.sh` make the downloads.
 
 The tests create their own folders and never read your profile. One of them moves a folder between disks and only covers that case when `DRAIN_TEST_OTHER_DRIVE` names an empty folder on a second disk.
 
