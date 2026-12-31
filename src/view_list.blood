@@ -141,7 +141,7 @@ priv fn detail(s: drain.app.State, r: drain.engine.Row, mut v: ui.View<drain.app
         if r.delta is .Some(d) { fact(mut v, "g", l.t("Change", "Cambio"), drain.view.growth(l, d)) }
         fact(mut v, "h", l.t("Contents", "Contenido"), "${drain.text.plural(l, r.e.files, l.t("file", "archivo"), l.t("files", "archivos"))}, ${l.t("last change", "último cambio")} ${drain.text.ago(l, s.now - r.e.newest)}")
         if r.e.movable && r.e.recoverable != r.e.allocated { fact(mut v, "i", l.t("Frees", "Recuperable"), "${drain.text.size(l, r.e.recoverable)}. ${l.t("Other files share the rest.", "El resto lo comparten otros archivos.")}") }
-        if !r.e.movable { fact(mut v, "j", l.t("Blocked", "Bloqueado"), if r.e.blocked.is_empty() { l.t("Drain only measures this kind. You can look at it in File Explorer.", "Drain solo mide este tipo. Podés revisarlo en el Explorador.") } else { l.t("Right now ${r.e.blocked}.", "En este momento ${l.say(r.e.blocked)}.") }) }
+        if !r.e.movable { fact(mut v, "j", l.t("Blocked", "Bloqueado"), if r.e.blocked.is_empty() { l.t("Drain only measures this kind. You can look at it in the file manager.", "Drain solo mide este tipo. Podés revisarlo en el explorador de archivos.") } else { l.t("Right now ${r.e.blocked}.", "En este momento ${l.say(r.e.blocked)}.") }) }
         fact(mut v, "k", l.t("Path", "Ruta"), r.e.path)
         v.row("act", ui.Box { gap: 4.0, pad: ui.Insets { left: 0.0, top: 3.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             drain.look.link(mut v, "see", l.t("Open location", "Abrir ubicación"), drain.look.TEXT, .Reveal(r.id.clone()))

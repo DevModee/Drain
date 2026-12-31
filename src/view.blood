@@ -209,7 +209,7 @@ priv fn drives(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
             let base = drain.look.press(v.scope_id().child(d.name), 9.0, .Some(drain.look.wash(0xFFFFFF, if on { 0.17 } else { 0.05 })))
             let st = v.style(ui.Style { pad: ui.Insets.xy(9.0, 7.0), ..base })
             let used = if d.total == 0 { 0.0 } else { 1.0 - (d.free.to_f64() / d.total.to_f64()).to_f32() }
-            // Less than a tenth free is too little for Windows.
+            // Less than a tenth free is too little for the system.
             let color = if used > 0.9 { drain.look.HOT } else if used > 0.75 { drain.look.AMBER } else { drain.look.LAVENDER }
             v.col(d.name, ui.Box { w: drain.look.fixed(w), gap: 5.0, style: st }) { mut v =>
                 let left = drain.look.middle(mut v, if n > 3 { "${d.name} ${drain.text.size(l, d.free)}" } else { "${d.name} ${drain.text.size(l, d.free)} ${l.t("free", "libres")}" }, 11.5, drain.look.MEDIUM, w - 20.0)

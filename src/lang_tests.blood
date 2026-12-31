@@ -4,7 +4,7 @@ namespace drain.lang_tests
 test "engine sentences read in Spanish, with the part that varies" {
     let es: drain.lang.Lang = .Spanish
     assert es.say("it is empty") == "está vacía"
-    assert es.say("Could not open that folder (Windows denied access).") == "No se pudo abrir esa carpeta (Windows no da permiso)."
+    assert es.say("Could not open that folder (the system denied access).") == "No se pudo abrir esa carpeta (el sistema no da permiso)."
     assert es.say("Not restored: it is a link or no longer a folder.") == "No se restauró: es un enlace o dejó de ser una carpeta."
     assert es.say("target/debug") == "target/debug" && es.say("") == ""
     let en: drain.lang.Lang = .English
