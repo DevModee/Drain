@@ -1,0 +1,212 @@
+/// Preferencias, mediciones y registro de cuarentena en la carpeta de datos local.
+/// Cada archivo se reemplaza de una sola vez y conserva la versión anterior.
+namespace drain.store
+
+pub const VERSION: u64 = 1
+const DAY_MS: i64 = 86_400_000
+const KEEP_MS: i64 = 30 * DAY_MS
+
+pub struct Problem { pub why: str }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Compare { Previous, Day, Week }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Settings {
+    pub notices: bool = false
+    pub threshold_gb: u64 = 5
+    pub daily: bool = false
+    pub paused: bool = false
+    pub compare: Compare = .Previous
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Status { Complete, Partial }
+
+@derive(std.Json)
+pub struct ScanRow {
+    pub id: u64
+    pub finished: i64
+    pub duration_ms: u64
+    pub status: Status
+    pub scope: str
+    pub files: u64
+    pub dirs: u64
+    pub error_count: u64
+    pub errors: Vec<drain.scan.Trouble>
+    pub total: u64
+}
+
+/// Lo mínimo de una fila para comparar con un análisis posterior.
+@derive(std.Json)
+pub struct Size { pub key: str, pub bytes: u64, pub ok: bool }
+
+@derive(std.Json)
+pub struct State {
+    pub version: u64 = VERSION
+    pub next_id: u64 = 1
+    pub roots: Vec<drain.scan.Root> = []
+    pub exclusions: Vec<Exclusion> = []
+    pub settings: Settings = Settings {}
+    /// Bytes que se liberaron de verdad. Solo lo aumenta una purga.
+    pub freed: u64 = 0
+    pub last_notice: i64 = 0
+    /// Del más nuevo al más viejo.
+    pub scans: Vec<ScanRow> = []
+}
+
+@derive(std.Json)
+pub struct Exclusion { pub id: u64, pub path: str }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum HeldState { Moving, Quarantined, Restoring, Restored, Purging, Purged, Failed, Lost }
+
+pub fn HeldState.holds_data(s: HeldState) -> bool { s is .Moving | .Quarantined | .Restoring | .Purging }
+
+/// Un elemento de la cuarentena, desde antes de moverlo hasta después de resolverlo.
+@derive(std.Json)
+pub struct Held {
+    pub id: str
+    pub op: str
+    pub state: HeldState
+    pub key: str
+    pub root: str
+    pub original: str
+    pub dest: str
+    pub short: str
+    pub kind: drain.rules.Kind
+    pub project: str
+    pub print: drain.tree.Print
+    pub manifest: str
+    pub recoverable: u64
+    pub created: i64
+    /// Adónde se quiso restaurar.
+    pub target: str
+    pub note: str
+}
+
+pub struct Store {
+    pub dir: str
+    pub state: State
+    pub held: Vec<Held>
+    /// Filas del último análisis.
+    pub entries: Vec<drain.scan.Entry>
+    priv saved: str
+}
+
+priv fn read_json<T: std.Json>(path: str) -> Option<T> needs { std.sys.Fs } {
+    try {
+        let v: T = std.json.decode<T>(std.sys.Fs.read_text(path)?)?
+        Option.Some(move v)
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => .None }
+}
+
+priv fn write(path: str, text: str) needs { drain.os.Files } fails { Problem } {
+    drain.os.save(path, text) catch { f => { fail Problem { why: "No se pudo guardar en la carpeta de datos (${f.text()})." } } }
+}
+
+priv fn Store.file(s: Store, name: str) -> str { "${s.dir}\\$name" }
+
+/// Abre los datos. El segundo valor es un aviso para mostrar, o vacío.
+pub fn open(dir: str) -> (Store, str) needs { drain.os.Files, std.sys.Fs } fails { Problem } {
+    for sub in ["analisis", "registro"] {
+        let path = "$dir\\$sub"
+        if drain.os.gone(path) { drain.os.make_dir(path, false) catch { f => { fail Problem { why: "No se pudo preparar la carpeta de datos (${f.text()})." } } } }
+    }
+    let path = "$dir\\estado.json"
+    let notice = ""
+    let state = State {}
+    let saved = ""
+    if !drain.os.gone(path) {
+        if read_json<State>(path) is .Some(s) { state = s.clone() }
+        else if read_json<State>("$path.bak") is .Some(s) {
+            state = s.clone()
+            notice = "El archivo de datos estaba dañado. Recuperé la copia anterior."
+        } else {
+            // Se conserva el archivo dañado: puede servir para reconstruirlo a mano.
+            let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => { fail Problem { why: "No se pudo leer el archivo de datos." } } }
+            let aside = std.enc.hex_32(std.crypto.sha256(bytes))[0..8].clone()
+            std.sys.Fs.rename(path, "$dir\\estado-danado-$aside.json") catch { std.sys.IoError { .. } => { fail Problem { why: "El archivo de datos está dañado y no se pudo apartar." } } }
+            notice = "El archivo de datos estaba dañado. Lo guardé aparte y empecé uno nuevo. La cuarentena se conserva."
+        }
+        if state.version > VERSION { fail Problem { why: "Los datos son de una versión más nueva de Drain." } }
+        saved = std.json.encode(state)
+    }
+    let s = Store { dir: dir.clone(), state: move state, held: [], entries: [], saved }
+    let names = std.sys.Fs.list("$dir\\registro") catch { std.sys.IoError { .. } => { fail Problem { why: "No se pudo leer el registro de la cuarentena." } } }
+    for n in names {
+        if !n.name.ends_with(".json") { continue }
+        if read_json<Held>("$dir\\registro\\${n.name}") is .Some(h) { s.held.push(h.clone()) }
+        else if notice.is_empty() { notice = "Hay un registro de cuarentena que no se puede leer. Drain no va a tocar ese elemento." }
+    }
+    s.held.sort_by { a, b => b.created.cmp(a.created) }
+    if s.state.scans.len() > 0 {
+        let latest = s.state.scans[0].id
+        if read_json<Vec<drain.scan.Entry>>("$dir\\analisis\\$latest.json") is .Some(e) { s.entries = e.clone() }
+        else {
+            // Sin filas no se puede mostrar: es más honesto volver a medir.
+            s.state.scans.clear()
+            if notice.is_empty() { notice = "No se pudo leer el último análisis. Volvé a analizar." }
+        }
+    }
+    (s, notice)
+}
+
+pub fn Store.save(mut s: Store) needs { drain.os.Files } fails { Problem } {
+    let text = std.json.encode(s.state)
+    if text == s.saved { return }
+    let path = s.file("estado.json")
+    if !s.saved.is_empty() { write("$path.bak", s.saved)? }
+    write(path, text)?
+    s.saved = text
+}
+
+pub fn Store.new_id(mut s: Store) -> u64 {
+    let id = s.state.next_id
+    s.state.next_id += 1
+    id
+}
+
+/// Guarda un análisis terminado y olvida los de más de 30 días.
+pub fn Store.add_scan(mut s: Store, move row: ScanRow, move entries: Vec<drain.scan.Entry>) needs { drain.os.Files, std.sys.Fs } fails { Problem } {
+    row.id = s.new_id()
+    let sizes: Vec<Size> = []
+    for e in entries { sizes.push(Size { key: e.key.clone(), bytes: e.allocated, ok: e.complete }) }
+    write(s.file("analisis\\${row.id}.json"), std.json.encode(entries))?
+    write(s.file("analisis\\${row.id}.tamanos.json"), std.json.encode(sizes))?
+    let old: Vec<u64> = []
+    let keep: Vec<ScanRow> = []
+    let limit = row.finished - KEEP_MS
+    if s.state.scans.len() > 0 { old.push(s.state.scans[0].id) }
+    let gone: Vec<u64> = []
+    for r in s.state.scans { if r.finished >= limit { keep.push(r.clone()) } else { gone.push(r.id) } }
+    push_front(mut keep, move row)
+    s.state.scans = move keep
+    s.entries = move entries
+    s.save()?
+    // Recién con el estado guardado se pueden borrar los archivos que ya no usa.
+    for id in old { forget(s.file("analisis\\$id.json")) }
+    for id in gone { forget(s.file("analisis\\$id.tamanos.json")) }
+}
+
+priv fn push_front<T>(mut v: Vec<T>, move x: T) { v.insert(0, move x) catch { NotFound { .. } => return } }
+
+priv fn forget(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => return } }
+
+pub fn Store.sizes(s: Store, id: u64) -> Vec<Size> needs { std.sys.Fs } {
+    if read_json<Vec<Size>>(s.file("analisis\\$id.tamanos.json")) is .Some(v) { v.clone() } else { [] }
+}
+
+/// Escribe el registro de un elemento antes o después de tocarlo.
+pub fn Store.put_held(mut s: Store, h: Held) needs { drain.os.Files } fails { Problem } {
+    write(s.file("registro\\${h.id}.json"), std.json.encode(h))?
+    for i in 0..s.held.len() {
+        if s.held[i].id == h.id { s.held[i] = h.clone(); return }
+    }
+    push_front(mut s.held, h.clone())
+}
+
+pub fn Store.find_held(s: Store, id: str) -> Option<Held> {
+    for h in s.held { if h.id == id { return .Some(h.clone()) } }
+    .None
+}
