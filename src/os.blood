@@ -1,0 +1,259 @@
+/// Acceso a disco por handles. El puente está en `native/drain_fs.c`: no sigue enlaces y no lee contenido.
+namespace drain.os
+
+pub shareable extern service Files {
+    priv fn open(path: [u8], kind: u32, pinned: u32, mut out: u64) -> i32 = "drain_fs_open"
+    priv fn open_child(parent: u64, name: [u8], kind: u32, pinned: u32, dir: u32, mut out: u64) -> i32 = "drain_fs_open_child"
+    priv fn close(h: u64) = "drain_fs_close"
+    priv fn info(h: u64, mut out: [i64]) -> i32 = "drain_fs_info"
+    priv fn final_path(h: u64, mut out: [u8], mut used: u64) -> i32 = "drain_fs_final_path"
+    priv fn list(h: u64, restart: u32, mut out: [u8], mut used: u64) -> i32 = "drain_fs_list"
+    priv fn move_into(source: u64, target: u64, name: [u8]) -> i32 = "drain_fs_move_into"
+    priv fn delete(h: u64) -> i32 = "drain_fs_delete"
+    priv fn lock(path: [u8], mut out: u64) -> i32 = "drain_fs_lock"
+    priv fn volume(path: [u8], mut out: [u8], mut used: u64, mut serial: u32, mut local_ntfs: u32) -> i32 = "drain_fs_volume"
+    priv fn space(path: [u8], mut available: u64) -> i32 = "drain_fs_space"
+    priv fn owned(h: u64) -> i32 = "drain_fs_owned"
+    priv fn mkdir(path: [u8], exclusive: u32) -> i32 = "drain_fs_mkdir"
+    priv fn rmdir(path: [u8]) -> i32 = "drain_fs_rmdir"
+    priv fn save(path: [u8], data: [u8]) -> i32 = "drain_fs_save"
+}
+
+/// Código de error de Windows.
+@derive(Copy, Eq, Show)
+pub struct Fail { pub code: i32 }
+
+pub fn Fail.missing(f: Fail) -> bool { f.code == 2 || f.code == 3 }
+
+/// Motivo en palabras, sin rutas.
+pub fn Fail.text(f: Fail) -> str {
+    match f.code {
+        2 | 3 => "ya no existe"
+        5 => "Windows no da permiso"
+        32 | 33 => "la está usando otro programa"
+        80 | 183 => "ya existe"
+        112 => "no hay espacio en el disco"
+        123 => "el nombre no es válido"
+        206 => "la ruta es demasiado larga"
+        1113 => "la ruta tiene caracteres que no se pueden representar"
+        _ => "error ${f.code} de Windows"
+    }
+}
+
+/// Un objeto abierto. Hay que cerrarlo con `close`.
+@derive(Copy, Eq)
+pub struct Handle { priv raw: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum Access { Look, List, Move, Delete, Receive, Owner }
+
+priv fn Access.kind(a: Access) -> u32 {
+    match a { .Look => 0, .List => 1, .Move => 2, .Delete => 3, .Receive => 4, .Owner => 5 }
+}
+
+const DIR: i64 = 0x10
+const REPARSE: i64 = 0x400
+
+@derive(Copy, Eq, Show)
+pub struct Info {
+    pub volume: u64
+    pub id: u64
+    pub created: i64
+    pub modified: i64
+    pub size: u64
+    pub allocated: u64
+    pub links: u64
+    pub attrs: i64
+}
+
+pub fn Info.is_dir(i: Info) -> bool { (i.attrs & DIR) != 0 }
+pub fn Info.is_link(i: Info) -> bool { (i.attrs & REPARSE) != 0 }
+
+pub struct Item {
+    pub name: str
+    pub attrs: i64
+    pub size: u64
+    pub allocated: u64
+    pub modified: i64
+    pub id: u64
+    /// El nombre no se puede representar en UTF-8 y `name` es una aproximación.
+    pub odd: bool
+}
+
+pub fn Item.is_dir(i: Item) -> bool { (i.attrs & DIR) != 0 }
+pub fn Item.is_link(i: Item) -> bool { (i.attrs & REPARSE) != 0 }
+
+/// FILETIME (100 ns desde 1601) a milisegundos Unix.
+pub fn unix_ms(filetime: i64) -> i64 { filetime / 10000 - 11644473600000 }
+
+/// `pinned` impide que otro mueva o borre el objeto mientras siga abierto.
+pub fn open(path: str, access: Access, pinned: bool = false) -> Handle needs { Files } fails { Fail } {
+    let raw: u64 = 0
+    let code = Files.open(path, access.kind(), if pinned { 1 } else { 0 }, mut raw)
+    if code != 0 { fail Fail { code } }
+    Handle { raw }
+}
+
+pub fn open_child(parent: Handle, name: str, access: Access, dir: bool, pinned: bool = false) -> Handle needs { Files } fails { Fail } {
+    let raw: u64 = 0
+    let code = Files.open_child(parent.raw, name, access.kind(), if pinned { 1 } else { 0 }, if dir { 1 } else { 0 }, mut raw)
+    if code != 0 { fail Fail { code } }
+    Handle { raw }
+}
+
+pub fn close(h: Handle) needs { Files } { Files.close(h.raw) }
+
+pub fn info(h: Handle) -> Info needs { Files } fails { Fail } {
+    let v: [i64; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    let code = Files.info(h.raw, mut v)
+    if code != 0 { fail Fail { code } }
+    Info { volume: v[0].to_u64(), id: v[1].to_u64(), created: v[2], modified: v[3], size: v[4].to_u64(), allocated: v[5].to_u64(), links: v[6].to_u64(), attrs: v[7] }
+}
+
+pub fn final_path(h: Handle) -> str needs { Files } fails { Fail } {
+    let buf: Vec<u8> = Vec.filled(4096, 0)
+    let used: u64 = 0
+    let code = Files.final_path(h.raw, mut buf, mut used)
+    if code != 0 { fail Fail { code } }
+    std.text.from_utf8_lossy(buf.view_of()[0..used])
+}
+
+const BATCH: u64 = 72 * 1024
+const NO_MORE: i32 = 18
+
+/// Lista la carpeta con tamaño asignado e identidad, sin abrir cada archivo. Siempre desde el principio.
+pub fn list(h: Handle) -> Vec<Item> needs { Files } fails { Fail } {
+    let out: Vec<Item> = []
+    let buf: Vec<u8> = Vec.filled(BATCH, 0)
+    let restart: u32 = 1
+    while true {
+        let used: u64 = 0
+        let code = Files.list(h.raw, restart, mut buf, mut used)
+        if code == NO_MORE { break }
+        // Un disco vacío contesta que no hay archivos.
+        if code == 2 && restart == 1 { break }
+        if code != 0 { fail Fail { code } }
+        restart = 0
+        let b = buf.view_of()
+        let at: u64 = 0
+        while at < used {
+            let len = std.bytes.load_u32_le(b, at + 40).to_u64()
+            out.push(Item {
+                name: std.text.from_utf8_lossy(b[at + 48..at + 48 + len])
+                attrs: std.bytes.load_u32_le(b, at + 4).to_i64()
+                size: std.bytes.load_u64_le(b, at + 8)
+                allocated: std.bytes.load_u64_le(b, at + 16)
+                modified: std.bytes.load_u64_le(b, at + 24).to_i64()
+                id: std.bytes.load_u64_le(b, at + 32)
+                odd: std.bytes.load_u32_le(b, at + 44) != 0
+            })
+            at += std.bytes.load_u32_le(b, at).to_u64()
+        }
+    }
+    out
+}
+
+/// Mueve el objeto adentro de `target`. Falla si el nombre ya existe.
+pub fn move_into(source: Handle, target: Handle, name: str) needs { Files } fails { Fail } {
+    let code = Files.move_into(source.raw, target.raw, name)
+    if code != 0 { fail Fail { code } }
+}
+
+/// Borra el objeto abierto. Solo lo llama la purga de cuarentena.
+pub fn delete(h: Handle) needs { Files } fails { Fail } {
+    let code = Files.delete(h.raw)
+    if code != 0 { fail Fail { code } }
+}
+
+/// Bloqueo exclusivo sin esperar. `.None` si otro proceso ya lo tiene.
+pub fn try_lock(path: str) -> Option<Handle> needs { Files } fails { Fail } {
+    let raw: u64 = 0
+    let code = Files.lock(path, mut raw)
+    if code == 33 { return .None }
+    if code != 0 { fail Fail { code } }
+    .Some(Handle { raw })
+}
+
+pub struct Volume { pub root: str, pub serial: u64, pub local_ntfs: bool }
+
+pub fn volume(path: str) -> Volume needs { Files } fails { Fail } {
+    let buf: Vec<u8> = Vec.filled(2048, 0)
+    let used: u64 = 0
+    let serial: u32 = 0
+    let ntfs: u32 = 0
+    let code = Files.volume(path, mut buf, mut used, mut serial, mut ntfs)
+    if code != 0 { fail Fail { code } }
+    Volume { root: std.text.from_utf8_lossy(buf.view_of()[0..used]), serial: serial.to_u64(), local_ntfs: ntfs == 1 }
+}
+
+pub fn free_bytes(path: str) -> Option<u64> needs { Files } {
+    let n: u64 = 0
+    if Files.space(path, mut n) == 0 { .Some(n) } else { .None }
+}
+
+pub fn owned(h: Handle) -> bool needs { Files } { Files.owned(h.raw) == 1 }
+
+/// `exclusive` limita la carpeta a este usuario y al sistema.
+pub fn make_dir(path: str, exclusive: bool) needs { Files } fails { Fail } {
+    let code = Files.mkdir(path, if exclusive { 1 } else { 0 })
+    if code != 0 { fail Fail { code } }
+}
+
+/// Quita una carpeta vacía.
+pub fn remove_dir(path: str) needs { Files } fails { Fail } {
+    let code = Files.rmdir(path)
+    if code != 0 { fail Fail { code } }
+}
+
+/// Reemplaza un archivo propio de una sola vez. Vuelve cuando ya está en el disco.
+pub fn save(path: str, data: str) needs { Files } fails { Fail } {
+    let code = Files.save(path, data)
+    if code != 0 { fail Fail { code } }
+}
+
+/// No existe. Cualquier otra duda cuenta como que sí.
+pub fn gone(path: str) -> bool needs { Files } {
+    try {
+        close(open(path, .Look)?)
+        false
+    } catch { Fail { code } => code == 2 || code == 3 }
+}
+
+// Rutas
+
+pub fn join(dir: str, name: str) -> str {
+    if dir.ends_with("\\") { "$dir$name" } else { "$dir\\$name" }
+}
+
+priv fn norm(path: str) -> str {
+    let p = std.text.lower(path).replace("/", "\\")
+    let n = p.len()
+    while n > 0 && p.byte(n - 1) == '\\' { n -= 1 }
+    p[0..n].clone()
+}
+
+pub fn same(a: str, b: str) -> bool { norm(a) == norm(b) }
+
+/// `inner` está adentro de `outer` o es la misma carpeta. Las dos rutas tienen que ser finales.
+pub fn within(inner: str, outer: str) -> bool { "${norm(inner)}\\".starts_with("${norm(outer)}\\") }
+
+pub fn base_name(path: str) -> str {
+    let n = path.len()
+    while n > 0 && path.byte(n - 1) == '\\' { n -= 1 }
+    let at = n
+    while at > 0 && path.byte(at - 1) != '\\' { at -= 1 }
+    path[at..n].clone()
+}
+
+/// `.None` en la raíz de una unidad.
+pub fn parent(path: str) -> Option<str> {
+    let n = path.len()
+    while n > 0 && path.byte(n - 1) == '\\' { n -= 1 }
+    while n > 0 && path.byte(n - 1) != '\\' { n -= 1 }
+    if n == 0 { return .None }
+    // `C:\` conserva la barra.
+    if n <= 3 { return .Some(path[0..n].clone()) }
+    .Some(path[0..n - 1].clone())
+}
+
+pub fn sha(text: str) -> str { std.enc.hex_32(std.crypto.sha256(text)) }

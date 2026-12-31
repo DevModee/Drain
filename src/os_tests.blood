@@ -1,0 +1,29 @@
+namespace drain.os.tests
+
+test "rutas" {
+    assert drain.os.within("E:\\Dev\\Vein", "e:\\dev")
+    assert drain.os.within("E:\\Dev", "E:\\Dev\\")
+    assert drain.os.within("E:\\Dev", "E:\\")
+    assert !drain.os.within("E:\\Device", "E:\\Dev")
+    assert drain.os.base_name("E:\\Dev\\Ñandú\\") == "Ñandú"
+    assert drain.os.parent("E:\\Dev") == .Some("E:\\")
+    assert drain.os.parent("E:\\") == .None
+    assert drain.os.parent("E:\\a\\b") == .Some("E:\\a")
+}
+
+test "listar dos veces da lo mismo" {
+    provide { std.sys.Host, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().replace("/", "\\")
+        for i in 0..700 { std.sys.Fs.write(t.join("archivo con espacio y ñ $i.txt"), [1, 2, 3])? }
+        let h = drain.os.open(dir, .List)?
+        let a = drain.os.list(h)?
+        let b = drain.os.list(h)?
+        drain.os.close(h)
+        assert a.len() == 700 && b.len() == 700
+        assert a[0].size == 3 && a[0].id != 0 && !a[0].is_dir()
+        assert drain.os.volume(dir)?.local_ntfs
+        assert !drain.os.gone(dir) && drain.os.gone("$dir\\nada")
+    }
+}
