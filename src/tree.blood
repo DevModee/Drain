@@ -1,0 +1,151 @@
+/// Validación estricta de una carpeta candidata a moverse, siempre a partir de handles.
+/// La usan el análisis, la confirmación y la purga.
+namespace drain.tree
+
+/// Motivo por el que una carpeta queda bloqueada.
+pub struct Blocked { pub why: str }
+
+pub struct File {
+    pub rel: str
+    pub id: u64
+    pub size: u64
+    pub allocated: u64
+    pub modified: i64
+    pub links: u64
+}
+
+pub struct Tree {
+    pub files: Vec<File> = []
+    pub dirs: Vec<str> = []
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Print {
+    pub volume: u64
+    pub id: u64
+    pub created: i64
+    pub files: u64
+    pub logical: u64
+    pub allocated: u64
+    pub hash: str
+}
+
+pub fn Print.same_place(p: Print, i: drain.os.Info) -> bool { p.volume == i.volume && p.id == i.id && p.created == i.created }
+
+/// Recorre con handles relativos al padre. Falla ante enlaces o cualquier cosa ilegible.
+pub fn read(root: drain.os.Handle) -> Tree needs { drain.os.Files } fails { Blocked } {
+    let t = Tree {}
+    walk(mut t, root, "", 0)?
+    t.files.sort_by { a, b => std.text.cmp(a.rel, b.rel) }
+    t.dirs.sort_by { a, b => std.text.cmp(a, b) }
+    t
+}
+
+priv fn walk(mut t: Tree, dir: drain.os.Handle, prefix: str, depth: u64) needs { drain.os.Files } fails { Blocked } {
+    if depth > 64 { fail Blocked { why: "tiene demasiados niveles" } }
+    let items = drain.os.list(dir) catch { f => { fail Blocked { why: "no se pudo listar una subcarpeta (${f.text()})" } } }
+    for item in items {
+        if item.odd { fail Blocked { why: "hay un nombre que no se puede representar" } }
+        if item.is_link() { fail Blocked { why: "contiene enlaces a otras ubicaciones" } }
+        let rel = if prefix.is_empty() { item.name.clone() } else { "$prefix\\${item.name}" }
+        let access: drain.os.Access = if item.is_dir() { .List } else { .Look }
+        let child = drain.os.open_child(dir, item.name, access, item.is_dir()) catch { f => { fail Blocked { why: "no se pudo abrir un elemento (${f.text()})" } } }
+        defer drain.os.close(child)
+        let info = drain.os.info(child) catch { f => { fail Blocked { why: "no se pudo leer un elemento (${f.text()})" } } }
+        if info.is_link() || info.is_dir() != item.is_dir() { fail Blocked { why: "el contenido cambió mientras se revisaba" } }
+        if item.is_dir() {
+            walk(mut t, child, rel, depth + 1)?
+            t.dirs.push(rel)
+        } else {
+            t.files.push(File { rel, id: info.id, size: info.size, allocated: info.allocated, modified: info.modified, links: info.links })
+        }
+    }
+}
+
+pub fn Tree.newest(t: Tree) -> i64 {
+    let n: i64 = 0
+    for f in t.files { if f.modified > n { n = f.modified } }
+    n
+}
+
+/// Bytes que se liberarían y bytes compartidos con archivos de afuera.
+pub fn Tree.recoverable(t: Tree) -> (u64, u64) {
+    let inside: Map<u64, u64> = Map.new()
+    for f in t.files {
+        if f.links > 1 { inside.insert(f.id, (inside.lookup(f.id) ?? 0) + 1) }
+    }
+    let seen: Set<u64> = Set.new()
+    let free: u64 = 0
+    let shared: u64 = 0
+    for f in t.files {
+        if f.links <= 1 { free += f.allocated }
+        else if seen.insert(f.id) {
+            if (inside.lookup(f.id) ?? 0) >= f.links { free += f.allocated } else { shared += f.allocated }
+        }
+    }
+    (free, shared)
+}
+
+pub fn Tree.print(t: Tree, root: drain.os.Info) -> Print {
+    let h = std.crypto.Sha256.new()
+    let logical: u64 = 0
+    let allocated: u64 = 0
+    for d in t.dirs { h.update("d\0$d\n") }
+    for f in t.files {
+        h.update("f\0${f.rel}\0${f.size}\0${f.modified}\0${f.id}\n")
+        logical += f.size
+        allocated += f.allocated
+    }
+    Print { volume: root.volume, id: root.id, created: root.created, files: t.files.len(), logical, allocated, hash: std.enc.hex_32(h.finish()) }
+}
+
+/// Una línea por archivo, para reconocer lo que queda después de una purga cortada.
+pub fn Tree.manifest(t: Tree) -> str {
+    let out = std.bytes.Bytes.new()
+    for f in t.files { out.push_str("${f.id}\t${f.size}\t${f.modified}\t${f.rel}\n") }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Abre exactamente `path`: sin enlaces en ningún tramo y sin alias. Quien llama cierra el handle.
+pub fn open_exact(path: str, access: drain.os.Access, pinned: bool) -> (drain.os.Handle, drain.os.Info) needs { drain.os.Files } fails { Blocked } {
+    let h = drain.os.open(path, access, pinned) catch { f => { fail Blocked { why: f.text() } } }
+    errdefer drain.os.close(h)
+    let info = drain.os.info(h) catch { f => { fail Blocked { why: "no se pudo leer (${f.text()})" } } }
+    if info.is_link() || !info.is_dir() { fail Blocked { why: "es un enlace o dejó de ser una carpeta" } }
+    let real = drain.os.final_path(h) catch { f => { fail Blocked { why: "no se pudo comprobar la ruta (${f.text()})" } } }
+    if !drain.os.same(real, path) { fail Blocked { why: "la ruta pasa por un enlace o alias" } }
+    (h, info)
+}
+
+pub fn supported_volume(path: str) -> drain.os.Volume needs { drain.os.Files } fails { Blocked } {
+    let v = drain.os.volume(path) catch { f => { fail Blocked { why: "no se pudo identificar el disco (${f.text()})" } } }
+    if !v.local_ntfs { fail Blocked { why: "solo se pueden mover carpetas de discos locales NTFS" } }
+    v
+}
+
+/// Una carpeta que pasó todas las comprobaciones. Con `pinned`, nadie puede moverla hasta cerrar `handle`.
+pub struct Checked {
+    pub handle: drain.os.Handle
+    pub tree: Tree
+    pub print: Print
+    pub recoverable: u64
+    pub shared: u64
+}
+
+pub fn check(path: str, kind: drain.rules.Kind, quiet_ms: i64, now: i64, to_move: bool) -> Checked needs { drain.os.Files, std.sys.Fs } fails { Blocked } {
+    if !kind.movable() { fail Blocked { why: "este tipo solo tiene diagnóstico" } }
+    let _ = supported_volume(path)?
+    let access: drain.os.Access = if to_move { .Move } else { .List }
+    let (handle, info) = open_exact(path, access, to_move)?
+    errdefer drain.os.close(handle)
+    let tree = read(handle)?
+    if tree.files.is_empty() { fail Blocked { why: "está vacía" } }
+    for d in tree.dirs { if !drain.rules.expected(kind, d, true) { fail Blocked { why: "contiene archivos que la herramienta no crea" } } }
+    for f in tree.files { if !drain.rules.expected(kind, f.rel, false) { fail Blocked { why: "contiene archivos que la herramienta no crea" } } }
+    let versioned = drain.gitindex.tracked(path) catch { drain.gitindex.Doubt { why } => { fail Blocked { why } } }
+    if versioned { fail Blocked { why: "tiene archivos versionados en Git" } }
+    if now - drain.os.unix_ms(tree.newest()) < quiet_ms { fail Blocked { why: "tuvo actividad hace pocos minutos" } }
+    let (recoverable, shared) = tree.recoverable()
+    let print = tree.print(info)
+    Checked { handle, tree, print, recoverable, shared }
+}

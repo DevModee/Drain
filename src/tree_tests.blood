@@ -1,0 +1,8 @@
+namespace drain.tree.tests
+
+priv fn file(id: u64, links: u64) -> drain.tree.File { drain.tree.File { rel: "", id, size: 10, allocated: 10, modified: 0, links } }
+
+test "los enlaces duros cuentan una vez y solo si están todos adentro" {
+    let t = drain.tree.Tree { files: [file(1, 1), file(2, 2), file(2, 2), file(3, 2)] }
+    assert t.recoverable() == (20, 10)
+}
