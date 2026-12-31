@@ -1,6 +1,7 @@
 namespace drain.os.tests
 
-test "rutas" {
+test "paths on Windows" {
+    if !(std.os.target() is .Windows) { return }
     assert drain.os.within("E:\\Dev\\Vein", "e:\\dev")
     assert drain.os.within("E:\\Dev", "E:\\Dev\\")
     assert drain.os.within("E:\\Dev", "E:\\")
@@ -11,11 +12,26 @@ test "rutas" {
     assert drain.os.parent("E:\\a\\b") == .Some("E:\\a")
 }
 
+test "paths on macOS and Linux" {
+    if std.os.target() is .Windows { return }
+    // Linux tells capitals apart. A macOS disk normally does not.
+    assert drain.os.within("/home/a/Dev/vein", "/home/a/dev") == (std.os.target() is .MacOs)
+    assert drain.os.within("/home/a", "/home/a/") && drain.os.within("/home", "/")
+    assert !drain.os.within("/home/ab", "/home/a")
+    assert drain.os.base_name("/home/Ñandú/") == "Ñandú"
+    assert drain.os.join("/", "home") == "/home" && drain.os.join("/home", "a") == "/home/a"
+    assert drain.os.parent("/home") == .Some("/")
+    assert drain.os.parent("/") == .None
+    assert drain.os.parent("/a/b") == .Some("/a")
+    // A backslash is one more letter of the name.
+    assert drain.os.base_name("/a/b\\c") == "b\\c"
+}
+
 test "listing twice gives the same" {
     provide { std.sys.Host, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
-        let dir = t.path().replace("/", "\\")
+        let dir = t.path().replace("/", drain.os.native("/"))
         for i in 0..700 { std.sys.Fs.write(t.join("archivo con espacio y ñ $i.txt"), [1, 2, 3])? }
         let h = drain.os.open(dir, .List)?
         let a = drain.os.list(h)?
@@ -23,7 +39,7 @@ test "listing twice gives the same" {
         drain.os.close(h)
         assert a.len() == 700 && b.len() == 700
         assert a[0].size == 3 && a[0].id != 0 && !a[0].is_dir()
-        assert drain.os.volume(dir)?.local_ntfs
-        assert !drain.os.gone(dir) && drain.os.gone("$dir\\nada")
+        assert drain.os.volume(dir)?.usable
+        assert !drain.os.gone(dir) && drain.os.gone(drain.os.native("$dir/nada"))
     }
 }

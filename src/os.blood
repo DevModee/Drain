@@ -1,4 +1,5 @@
-/// Disk access by handles. The bridge is in `native/drain_fs.c`: it follows no links and reads no contents.
+/// Disk access by handles. The bridge is in `native/drain_fs.c`, and in `native/drain_fs_unix.c` for
+/// macOS and Linux: it follows no links and reads no contents.
 namespace drain.os
 
 pub shareable extern service Files {
@@ -11,7 +12,7 @@ pub shareable extern service Files {
     priv fn move_into(source: u64, target: u64, name: [u8]) -> i32 = "drain_fs_move_into"
     priv fn delete(h: u64) -> i32 = "drain_fs_delete"
     priv fn lock(path: [u8], mut out: u64) -> i32 = "drain_fs_lock"
-    priv fn volume(path: [u8], mut out: [u8], mut used: u64, mut serial: u32, mut local_ntfs: u32) -> i32 = "drain_fs_volume"
+    priv fn volume(path: [u8], mut out: [u8], mut used: u64, mut serial: u32, mut local: u32) -> i32 = "drain_fs_volume"
     priv fn space(path: [u8], mut available: u64, mut total: u64) -> i32 = "drain_fs_space"
     priv fn owned(h: u64) -> i32 = "drain_fs_owned"
     priv fn mkdir(path: [u8], exclusive: u32) -> i32 = "drain_fs_mkdir"
@@ -19,7 +20,7 @@ pub shareable extern service Files {
     priv fn save(path: [u8], data: [u8]) -> i32 = "drain_fs_save"
 }
 
-/// Windows error code.
+/// Windows error code. The Unix bridge translates its own to these.
 @derive(Copy, Eq, Show)
 pub struct Fail { pub code: i32 }
 
@@ -29,14 +30,16 @@ pub fn Fail.missing(f: Fail) -> bool { f.code == 2 || f.code == 3 }
 pub fn Fail.text(f: Fail) -> str {
     match f.code {
         2 | 3 => "it no longer exists"
-        5 => "Windows denied access"
+        5 => "the system denied access"
+        17 => "it is on another drive"
+        19 => "the drive is read-only"
         32 | 33 => "another program is using it"
         80 | 183 => "it already exists"
         112 => "the drive is full"
         123 => "the name is not valid"
         206 => "the path is too long"
         1113 => "the path has characters that cannot be represented"
-        _ => "Windows error ${f.code}"
+        _ => "system error ${f.code}"
     }
 }
 
@@ -53,6 +56,8 @@ priv fn Access.kind(a: Access) -> u32 {
 
 const DIR: i64 = 0x10
 const REPARSE: i64 = 0x400
+/// Unix symbolic link. `REPARSE` comes with it.
+const SYMLINK: i64 = 0x10000
 
 @derive(Copy, Eq, Show)
 pub struct Info {
@@ -68,6 +73,7 @@ pub struct Info {
 
 pub fn Info.is_dir(i: Info) -> bool { (i.attrs & DIR) != 0 }
 pub fn Info.is_link(i: Info) -> bool { (i.attrs & REPARSE) != 0 }
+pub fn Info.is_symlink(i: Info) -> bool { (i.attrs & SYMLINK) != 0 }
 
 pub struct Item {
     pub name: str
@@ -81,9 +87,12 @@ pub struct Item {
 }
 
 pub fn Item.is_dir(i: Item) -> bool { (i.attrs & DIR) != 0 }
+/// Anything that leads somewhere else, or that is neither a file nor a folder.
 pub fn Item.is_link(i: Item) -> bool { (i.attrs & REPARSE) != 0 }
+/// Only on macOS and Linux. It can be deleted without touching what it points to.
+pub fn Item.is_symlink(i: Item) -> bool { (i.attrs & SYMLINK) != 0 }
 
-/// FILETIME (100 ns desde 1601) a milisegundos Unix.
+/// FILETIME (100 ns since 1601) to Unix milliseconds.
 pub fn unix_ms(filetime: i64) -> i64 { filetime / 10000 - 11644473600000 }
 
 /// `pinned` keeps others from moving or deleting the object while it stays open.
@@ -174,16 +183,17 @@ pub fn try_lock(path: str) -> Option<Handle> needs { Files } fails { Fail } {
     .Some(Handle { raw })
 }
 
-pub struct Volume { pub root: str, pub serial: u64, pub local_ntfs: bool }
+/// `usable`: a local drive with a format Drain knows how to work on.
+pub struct Volume { pub root: str, pub serial: u64, pub usable: bool }
 
 pub fn volume(path: str) -> Volume needs { Files } fails { Fail } {
     let buf: Vec<u8> = Vec.filled(2048, 0)
     let used: u64 = 0
     let serial: u32 = 0
-    let ntfs: u32 = 0
-    let code = Files.volume(path, mut buf, mut used, mut serial, mut ntfs)
+    let local: u32 = 0
+    let code = Files.volume(path, mut buf, mut used, mut serial, mut local)
     if code != 0 { fail Fail { code } }
-    Volume { root: std.text.from_utf8_lossy(buf.view_of()[0..used]), serial: serial.to_u64(), local_ntfs: ntfs == 1 }
+    Volume { root: std.text.from_utf8_lossy(buf.view_of()[0..used]), serial: serial.to_u64(), usable: local == 1 }
 }
 
 /// Free and total bytes of the drive.
@@ -220,40 +230,61 @@ pub fn gone(path: str) -> bool needs { Files } {
     } catch { Fail { code } => code == 2 || code == 3 }
 }
 
-// Rutas
+// Paths
+
+const SLASH: u8 = '/'
+const BACKSLASH: u8 = '\\'
+
+priv fn mark() -> u8 { if std.os.target() is .Windows { BACKSLASH } else { SLASH } }
+
+/// What separates the steps of a path on this system.
+pub fn sep() -> str { if std.os.target() is .Windows { "\\" } else { "/" } }
+
+/// The code writes paths with `/`. This gives them the shape of the system.
+pub fn native(path: str) -> str { if std.os.target() is .Windows { path.replace("/", "\\") } else { path.clone() } }
+
+/// Same text for two ways of writing one path. Linux tells capitals apart.
+pub fn fold(path: str) -> str { if std.os.target() is .Linux { path.clone() } else { std.text.lower(path) } }
+
+pub fn is_absolute(path: str) -> bool {
+    if std.os.target() is .Windows { path.starts_with("\\\\") || (path.len() > 2 && path.byte(1) == ':') } else { path.starts_with("/") }
+}
+
+/// End of the path without its last separators.
+priv fn trimmed(path: str) -> u64 {
+    let n = path.len()
+    while n > 0 && path.byte(n - 1) == mark() { n -= 1 }
+    n
+}
 
 pub fn join(dir: str, name: str) -> str {
-    if dir.ends_with("\\") { "$dir$name" } else { "$dir\\$name" }
+    if dir.ends_with(sep()) { "$dir$name" } else { "$dir${sep()}$name" }
 }
 
 priv fn norm(path: str) -> str {
-    let p = std.text.lower(path).replace("/", "\\")
-    let n = p.len()
-    while n > 0 && p.byte(n - 1) == '\\' { n -= 1 }
-    p[0..n].clone()
+    let p = native(fold(path))
+    p[0..trimmed(p)].clone()
 }
 
 pub fn same(a: str, b: str) -> bool { norm(a) == norm(b) }
 
 /// `inner` is inside `outer` or is the same folder. Both paths have to be final.
-pub fn within(inner: str, outer: str) -> bool { "${norm(inner)}\\".starts_with("${norm(outer)}\\") }
+pub fn within(inner: str, outer: str) -> bool { "${norm(inner)}${sep()}".starts_with("${norm(outer)}${sep()}") }
 
 pub fn base_name(path: str) -> str {
-    let n = path.len()
-    while n > 0 && path.byte(n - 1) == '\\' { n -= 1 }
+    let n = trimmed(path)
     let at = n
-    while at > 0 && path.byte(at - 1) != '\\' { at -= 1 }
+    while at > 0 && path.byte(at - 1) != mark() { at -= 1 }
     path[at..n].clone()
 }
 
 /// `.None` at the root of a drive.
 pub fn parent(path: str) -> Option<str> {
-    let n = path.len()
-    while n > 0 && path.byte(n - 1) == '\\' { n -= 1 }
-    while n > 0 && path.byte(n - 1) != '\\' { n -= 1 }
+    let n = trimmed(path)
+    while n > 0 && path.byte(n - 1) != mark() { n -= 1 }
     if n == 0 { return .None }
-    // `C:\` keeps the backslash.
-    if n <= 3 { return .Some(path[0..n].clone()) }
+    // `C:\` and `/` keep their separator.
+    if n <= (if std.os.target() is .Windows { 3 } else { 1 }) { return .Some(path[0..n].clone()) }
     .Some(path[0..n - 1].clone())
 }
 
