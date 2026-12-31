@@ -1,4 +1,4 @@
-/// Drain: diagnóstico de crecimiento de disco para proyectos, desde la bandeja de Windows.
+/// Drain: disk cleaning for developers, from the tray.
 Package {
     name: "drain"
     version: "0.2.0"
@@ -32,6 +32,11 @@ Package {
             "drain_shell_cores"
             "drain_shell_trim"
             "drain_shell_autostart"
+            "drain_shell_fd"
+            "drain_shell_offer"
+            "drain_shell_browse"
+            "drain_shell_pick"
+            "drain_shell_picked"
             "drain_fs_open"
             "drain_fs_open_child"
             "drain_fs_close"
@@ -52,8 +57,18 @@ Package {
             c_sources: ["native/drain_shell.c", "native/drain_fs.c"]
             c_flags: ["-std=c11", "-Wall"]
             libs: ["kernel32", "ntdll", "user32", "shell32", "advapi32", "gdi32", "dwmapi", "shcore"]
-            // Aplicación gráfica: abre sin consola.
+            // A program with windows: it opens without a console.
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+        macos: Link {
+            c_sources: ["native/drain_shell_mac.m", "native/drain_fs_unix.c"]
+            c_flags: ["-std=gnu11", "-Wall", "-fobjc-arc"]
+            frameworks: ["AppKit", "UserNotifications"]
+        }
+        linux: Link {
+            c_sources: ["native/drain_shell_linux.c", "native/drain_fs_unix.c"]
+            c_flags: ["-std=gnu11", "-Wall", "-I/usr/include/dbus-1.0", "-I/usr/lib/x86_64-linux-gnu/dbus-1.0/include", "-I/usr/lib/aarch64-linux-gnu/dbus-1.0/include", "-I/usr/lib/dbus-1.0/include"]
+            libs: ["dbus-1"]
         }
     }
     windows: Windows { icon: "brand/drain-color.ico", product: "Drain", description: "Drain", company: "Blood", copyright: "Drain by Blood" }

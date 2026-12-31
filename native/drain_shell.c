@@ -252,7 +252,7 @@ int32_t drain_shell_menu(const uint8_t *items, size_t len) {
 // Rectangle of the icon and work area of its monitor, in pixels: icon l,t,r,b, work l,t,r,b and DPI.
 // Returns 0 if Windows does not report the icon, and then uses the main monitor.
 int32_t drain_shell_place(int32_t *out, size_t n) {
-    if (n < 9) return 0;
+    if (n < 10) return 0;
     RECT icon = {0};
     NOTIFYICONIDENTIFIER id = { .cbSize = sizeof id, .hWnd = g_hwnd, .uID = TRAY_ID };
     bool found = g_added && SUCCEEDED(Shell_NotifyIconGetRect(&id, &icon));
@@ -262,7 +262,7 @@ int32_t drain_shell_place(int32_t *out, size_t n) {
     if (!GetMonitorInfoW(mon, &mi)) SystemParametersInfoW(SPI_GETWORKAREA, 0, &mi.rcWork, 0);
     UINT dx = 96, dy = 96;
     GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy);
-    int32_t v[9] = { icon.left, icon.top, icon.right, icon.bottom, mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom, (int32_t)dx };
+    int32_t v[10] = { icon.left, icon.top, icon.right, icon.bottom, mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom, (int32_t)dx, 0 };
     memcpy(out, v, sizeof v);
     return found ? 1 : 0;
 }
@@ -347,3 +347,10 @@ int32_t drain_shell_autostart(int32_t mode) {
     if (RegGetValueW(HKEY_CURRENT_USER, path, L"Drain", RRF_RT_REG_SZ, NULL, now, &size) != ERROR_SUCCESS) return 0;
     return _wcsicmp(now, line) == 0 ? 1 : 0;
 }
+
+// Only for Linux: here the window hears everything and `ui.desktop` opens files and folders.
+int32_t drain_shell_fd(void) { return -1; }
+void drain_shell_offer(const uint8_t *items, size_t len) { (void)items; (void)len; }
+int32_t drain_shell_browse(const uint8_t *target, size_t len, int32_t folder) { (void)target; (void)len; (void)folder; return 0; }
+int32_t drain_shell_pick(const uint8_t *title, size_t title_len, const uint8_t *ok, size_t ok_len) { (void)title; (void)title_len; (void)ok; (void)ok_len; return 0; }
+int32_t drain_shell_picked(uint8_t *out, size_t cap, uint64_t *used) { (void)out; (void)cap; *used = 0; return 0; }

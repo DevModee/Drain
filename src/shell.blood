@@ -1,4 +1,5 @@
-/// What Drain asks of Windows to live in the tray. The bridge is in `native/drain_shell.c`.
+/// What Drain asks of the system to live in the tray. The bridge is in `native/drain_shell.c` for
+/// Windows, `native/drain_shell_mac.m` and `native/drain_shell_linux.c`.
 namespace drain.shell
 
 pub shareable extern service Win {
@@ -19,6 +20,11 @@ pub shareable extern service Win {
     priv fn cores(few: i32) = "drain_shell_cores"
     priv fn trim() = "drain_shell_trim"
     priv fn autostart(mode: i32) -> i32 = "drain_shell_autostart"
+    priv fn fd() -> i32 = "drain_shell_fd"
+    priv fn offer(items: [u8]) = "drain_shell_offer"
+    priv fn browse(target: [u8], folder: i32) -> i32 = "drain_shell_browse"
+    priv fn pick(title: [u8], ok: [u8]) -> i32 = "drain_shell_pick"
+    priv fn picked(mut out: [u8], mut used: u64) -> i32 = "drain_shell_picked"
 }
 
 pub const LEFT: u32 = 1
@@ -29,6 +35,8 @@ pub const THEME: u32 = 16
 pub const NOTICE: u32 = 32
 pub const END: u32 = 64
 pub const SCREEN: u32 = 128
+/// The folder picker of `pick` was closed.
+pub const PICKED: u32 = 256
 
 @derive(Copy, Eq, Show)
 pub enum Opened { First, AlreadyRunning, Failed }
@@ -52,6 +60,20 @@ pub fn all_cores() needs { Win } { Win.cores(0) }
 pub fn few_cores() needs { Win } { Win.cores(1) }
 pub fn trim() needs { Win } { Win.trim() }
 pub fn menu(items: str) -> i32 needs { Win } { Win.menu(items) }
+/// Linux: the desktop draws the menu, so it has to know it beforehand. Nothing happens elsewhere.
+pub fn offer(items: str) needs { Win } { Win.offer(items) }
+/// Linux: becomes readable when there are events. Negative elsewhere: the window already hears them.
+pub fn fd() -> i32 needs { Win } { Win.fd() }
+/// Linux: opens an address, or the folder that holds a file. `false` where `ui.desktop` does it.
+pub fn browse(target: str, folder: bool) -> bool needs { Win } { Win.browse(target, if folder { 1 } else { 0 }) == 1 }
+/// Linux: asks the desktop for a folder. `PICKED` tells when it is ready. `false` where `ui.desktop` does it.
+pub fn pick(title: str, ok: str) -> bool needs { Win } { Win.pick(title, ok) == 1 }
+/// `.None` if it was canceled.
+pub fn picked() -> Option<str> needs { Win } {
+    let buf: Vec<u8> = Vec.filled(4096, 0)
+    let used: u64 = 0
+    if Win.picked(mut buf, mut used) == 1 && used > 0 { .Some(std.text.from_utf8_lossy(buf.view_of()[0..used])) } else { .None }
+}
 pub fn autostart() -> bool needs { Win } { Win.autostart(0) == 1 }
 pub fn set_autostart(on: bool) -> bool needs { Win } { Win.autostart(if on { 1 } else { 2 }) >= 0 }
 
@@ -62,26 +84,29 @@ pub fn icon(tip: str) -> bool needs { Win } {
     Win.icon(drain.mark.rgba(size.to_u64(), ink), size, tip) == 1
 }
 
-/// Windows data to place the panel, in pixels.
+/// Where to put the panel, in pixels.
 @derive(Copy, Eq, Show)
 pub struct Anchor {
     pub found: bool
     pub icon: Rect
     pub work: Rect
     pub scale: f32
+    /// macOS counts from the bottom of the main screen, which is this high. Zero elsewhere.
+    pub flip: f32
 }
 
 @derive(Copy, Eq, Show)
 pub struct Rect { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32 }
 
 pub fn anchor() -> Anchor needs { Win } {
-    let v: [i32; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 96]
+    let v: [i32; 10] = [0, 0, 0, 0, 0, 0, 0, 0, 96, 0]
     let found = Win.place(mut v) == 1
     Anchor {
         found
         icon: Rect { left: v[0], top: v[1], right: v[2], bottom: v[3] }
         work: Rect { left: v[4], top: v[5], right: v[6], bottom: v[7] }
         scale: v[8].to_f32() / 96.0
+        flip: v[9].to_f32()
     }
 }
 
