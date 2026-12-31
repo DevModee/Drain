@@ -224,6 +224,7 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
         if l.s.screen != screen { screen = l.s.screen; moving_until = ms + 260 }
         if dirty || ms < moving_until { r.invalidate_all(); r.wake_now() }
         r.set_idle_wait_ms(if l.open { 5000 } else if l.warm { std.num.max(WARM_MS - std.num.min(ms - hidden_at, WARM_MS), 50) } else { 1 })
+        let was_open = l.open
         if !r.next(mut l, { l, mut sh =>
             if l.warm {
                 sh.window_with(.Panel, "Drain", ui.app.WindowSpec {
@@ -246,7 +247,11 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
                 if l.focused && !info.focused && !l.picking && !l.s.holds() { l.open = false; hidden_at = after; blurred_at = after; r.wake_now() }
                 l.focused = info.focused
             }
-        } else if hidden_at + WARM_MS < after || l.focused { hidden_at = after; l.focused = false }
+        } else if was_open {
+            // Se cerró desde adentro, con Escape.
+            hidden_at = after
+        }
+        if !l.open { l.focused = false }
         if !l.warm && !r.is_open(.Panel) { drain.shell.trim(); note(o, "panel liberado") }
     }
     r.close()
