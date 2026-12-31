@@ -1,27 +1,29 @@
-# Mide el proceso real: memoria en bandeja, CPU en reposo y apertura del panel.
+﻿# Mide el proceso real: memoria en bandeja, CPU en reposo y apertura del panel.
 # Usa el perfil sintético de tools/demo.ps1, con un análisis ya hecho. No toca los datos de Drain de la cuenta.
 param(
     [Parameter(Mandatory)][string]$Exe,
     [Parameter(Mandatory)][string]$Root,
+    [string]$Data = "$Root\datos",
     [int]$Settle = 60,
     [int]$Idle = 60,
     [int]$Opens = 10
 )
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -Namespace DrainBench -Name Win -MemberDefinition @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr FindWindowW(string cls, string title);
 [DllImport("user32.dll")] public static extern bool PostMessageW(System.IntPtr h, uint msg, System.IntPtr w, System.IntPtr l);
 '@
-$data = "$Root\datos"
 $trace = "$Root\traza-bench.txt"
-if (-not (Test-Path "$data\estado.json")) { throw "Falta $data\estado.json: abrí Drain con --data y --home en $Root, elegí carpetas y analizá una vez." }
-$sha = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($data.ToLower()))
+if (-not (Test-Path "$Data\estado.json")) { throw "Falta $Data\estado.json: abrí Drain con --data $Data y --home $Root\casa, elegí carpetas y analizá una vez." }
+$sha = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($Data.ToLower()))
 $key = (-join ($sha | ForEach-Object { $_.ToString('x2') })).Substring(0, 12)
 
 function Get-Tray { [DrainBench.Win]::FindWindowW("DrainTray-$key", [NullString]::Value) }
 function Send-Tray([uint32]$msg, [int64]$l) { [void][DrainBench.Win]::PostMessageW((Get-Tray), $msg, [IntPtr]::Zero, [IntPtr]$l) }
 function Send-Click { Send-Tray 0x8001 0x10400 }
 function Get-Opens { @(Get-Content $trace -Encoding UTF8 | Where-Object { $_ -match '^panel (\d+) us' } | ForEach-Object { [int64]([regex]::Match($_, '\d+').Value) / 1000 }) }
+function Get-Freed { @(Get-Content $trace -Encoding UTF8 | Where-Object { $_ -eq 'panel liberado' }).Count }
 function Get-Memory {
     $p = Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess=$($proc.Id)"
     [pscustomobject]@{ Private = $p.WorkingSetPrivate / 1MB; Commit = $p.PrivateBytes / 1MB }
@@ -47,7 +49,7 @@ $os = Get-CimInstance Win32_OperatingSystem
 "$($gpu.Name), controlador $($gpu.DriverVersion)"
 "Windows $($os.Version). Ejecutable: $([math]::Round((Get-Item $Exe).Length / 1MB, 2)) MB"
 
-$proc = Start-Process $Exe -PassThru -ArgumentList '--tray', '--data', "`"$data`"", '--home', "`"$Root\casa`"", '--trace', "`"$trace`""
+$proc = Start-Process $Exe -PassThru -ArgumentList '--tray', '--data', "`"$Data`"", '--home', "`"$Root\casa`"", '--trace', "`"$trace`""
 try {
     Start-Sleep $Settle
     Show-State 'En bandeja, sin abrir el panel'
@@ -67,9 +69,15 @@ try {
     Show-State 'En bandeja, después de abrir y cerrar'
     $cold = foreach ($i in 1..5) {
         $n = (Get-Opens).Count
+        $freed = Get-Freed
         Send-Click; Start-Sleep 2
         (Get-Opens)[$n]
-        Send-Click; Start-Sleep 34
+        Send-Click
+        $limit = [Diagnostics.Stopwatch]::StartNew()
+        while ((Get-Freed) -eq $freed) {
+            if ($limit.Elapsed.TotalSeconds -gt 40) { throw 'La ventana no se liberó.' }
+            Start-Sleep 1
+        }
     }
     $cold = $cold | Sort-Object
     'Reapertura con la ventana ya liberada: mediana {0:N1} ms, mínimo {1:N1}, máximo {2:N1} (5 veces)' -f $cold[2], $cold[0], $cold[-1]

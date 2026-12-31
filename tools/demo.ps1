@@ -1,4 +1,4 @@
-# Crea un perfil ficticio con proyectos, agentes y cachés para probar Drain sin tocar nada real.
+﻿# Crea un perfil ficticio con proyectos, agentes y cachés para probar Drain sin tocar nada real.
 # Uso:  .\tools\demo.ps1 -Root D:\drain-demo
 #       .\drain.exe --data D:\drain-demo\datos --home D:\drain-demo\casa
 # El espacio se reserva de verdad en el disco: con -Scale 1 ocupa cerca de 6 GB.
