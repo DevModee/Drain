@@ -1,0 +1,319 @@
+/// Movimiento reversible, restauración y purga. Cada paso se anota antes de hacerlo.
+/// Después de un corte, la identidad de la carpeta en el disco decide en qué estado quedó.
+namespace drain.quarantine
+
+const PAYLOAD: str = "contenido"
+const MANIFEST: str = "inventario.tsv"
+
+/// Puntos donde las pruebas simulan que el proceso muere.
+@derive(Copy, Eq, Show)
+pub enum Fault { None, AfterJournal, AfterMove, AfterRestoreJournal, AfterRestoreMove, MidPurge }
+
+pub const CUT: str = "corte simulado"
+
+pub struct Bases {
+    pub data: str
+    /// Reemplaza la raíz del volumen en las pruebas. Vacío en uso normal.
+    pub volume_base: str = ""
+}
+
+pub enum Restored {
+    Done { path: str, note: str }
+    /// Ya hay otra carpeta en el lugar original. No se tocó ninguna.
+    Conflict { path: str }
+}
+
+priv fn stop(why: str) fails { drain.tree.Blocked } { fail drain.tree.Blocked { why: why.clone() } }
+
+priv fn has_id(path: str, h: drain.store.Held) -> bool needs { drain.os.Files } {
+    try {
+        let (at, info) = drain.tree.open_exact(path, .Look, false)?
+        drain.os.close(at)
+        h.print.same_place(info)
+    } catch { drain.tree.Blocked { .. } => false }
+}
+
+/// Carpeta de cuarentena del mismo disco que `source`. Quien llama cierra el handle.
+priv fn Bases.open(b: Bases, source: str) -> (str, drain.os.Handle) needs { drain.os.Files } fails { drain.tree.Blocked } {
+    let volume = drain.tree.supported_volume(source)?
+    let own = drain.os.volume(b.data) catch { f => { fail drain.tree.Blocked { why: "no hay un destino seguro en ese disco (${f.text()})" } } }
+    let base = if drain.os.same(own.root, volume.root) { drain.os.join(b.data, "cuarentena") }
+        else { drain.os.join(if b.volume_base.is_empty() { volume.root.clone() } else { b.volume_base.clone() }, ".drain-quarantine") }
+    if drain.os.gone(base) { drain.os.make_dir(base, true) catch { f => { fail drain.tree.Blocked { why: "no se pudo crear la cuarentena en ese disco (${f.text()})" } } } }
+    let (h, _) = drain.tree.open_exact(base, .Owner, true)?
+    if !drain.os.owned(h) {
+        drain.os.close(h)
+        stop("la carpeta de cuarentena de ese disco es de otro usuario")?
+    }
+    (base, h)
+}
+
+priv fn release(locks: Vec<drain.os.Handle>) needs { drain.os.Files } { for l in locks { drain.os.close(l) } }
+
+/// Toma los bloqueos de Cargo para que no arranque una compilación en el medio.
+priv fn tool_locks(path: str, kind: drain.rules.Kind) -> Vec<drain.os.Handle> needs { drain.os.Files } fails { drain.tree.Blocked } {
+    let held: Vec<drain.os.Handle> = []
+    if kind != .CargoIncremental { return held }
+    let .Some(profile) = drain.os.parent(path) else { return held }
+    for name in [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"] {
+        let why = try {
+            match drain.os.try_lock(drain.os.join(profile, name))? {
+                .Some(l) => { held.push(l); "" }
+                .None => "Cargo la está usando ahora"
+            }
+        } catch { drain.os.Fail { code } => if code == 2 { "" } else { "no se pudo comprobar si Cargo la usa" } }
+        if !why.is_empty() { release(held); stop(why)? }
+    }
+    held
+}
+
+/// `false` si quedó algo. No es grave: un lugar vacío no guarda datos de nadie.
+priv fn remove_slot(slot: str) -> bool needs { drain.os.Files, std.sys.Fs } {
+    let clean = try { std.sys.Fs.remove(drain.os.join(slot, MANIFEST))?; true } catch { std.sys.IoError { .. } => false }
+    try { drain.os.remove_dir(slot)?; clean } catch { drain.os.Fail { .. } => false }
+}
+
+/// Anota el estado. Si el disco no deja, el próximo arranque lo vuelve a deducir de lo que haya.
+priv fn keep(mut s: drain.store.Store, h: drain.store.Held) -> bool needs { drain.os.Files } {
+    try { s.put_held(h)?; true } catch { drain.store.Problem { .. } => false }
+}
+
+/// Mueve una carpeta a la cuarentena. Si falla antes de moverla, no queda nada a medias.
+pub fn hold(mut s: drain.store.Store, bases: Bases, e: drain.scan.Entry, root: str, op: str, id: str, quiet_ms: i64, now: i64, fault: Fault) -> drain.store.Held needs { drain.os.Files, std.sys.Fs } fails { drain.tree.Blocked } {
+    let locks = tool_locks(e.path, e.kind)?
+    defer release(locks)
+    let checked = drain.tree.check(e.path, e.kind, quiet_ms, now, true)?
+    let open = true
+    defer { if open { drain.os.close(checked.handle) } }
+    let equal = if e.print is .Some(p) { p == checked.print } else { false }
+    if !equal { stop("cambió desde el análisis. Volvé a analizar")? }
+    let (base, pin) = bases.open(e.path)?
+    defer drain.os.close(pin)
+    if drain.os.within(base, e.path) || drain.os.within(e.path, base) { stop("se superpone con la cuarentena")? }
+    let slot = drain.os.join(base, id)
+    drain.os.make_dir(slot, true) catch { f => { fail drain.tree.Blocked { why: "no se pudo preparar la cuarentena (${f.text()})" } } }
+    let (into, slot_info) = drain.tree.open_exact(slot, .Receive, false)?
+    let into_open = true
+    defer { if into_open { drain.os.close(into) } }
+    let manifest = checked.tree.manifest()
+    let held = drain.store.Held {
+        id: id.clone(), op: op.clone(), state: .Moving, key: e.key.clone(), root: root.clone()
+        original: e.path.clone(), dest: drain.os.join(slot, PAYLOAD), short: e.short.clone(), kind: e.kind, project: e.owner()
+        print: checked.print.clone(), manifest: drain.os.sha(manifest), recoverable: checked.recoverable, created: now, target: "", note: ""
+    }
+    let why = if slot_info.volume != checked.print.volume { "la cuarentena quedó en otro disco" }
+        else {
+            try {
+                drain.os.save(drain.os.join(slot, MANIFEST), manifest)?
+                s.put_held(held)?
+                ""
+            } catch {
+                drain.os.Fail { code } => "no se pudo guardar el inventario (${drain.os.Fail { code }.text()})"
+                drain.store.Problem { why } => why
+            }
+        }
+    if !why.is_empty() {
+        drain.os.close(into)
+        into_open = false
+        let _ = remove_slot(slot)
+        stop(why)?
+    }
+    if fault == .AfterJournal { stop(CUT)? }
+    let code = try { drain.os.move_into(checked.handle, into, PAYLOAD)?; 0 } catch { drain.os.Fail { code } => code }
+    if code != 0 {
+        held.state = .Failed
+        held.note = "no se movió"
+        let _ = keep(mut s, held)
+        drain.os.close(into)
+        into_open = false
+        let _ = remove_slot(slot)
+        stop(if code == 5 || code == 32 { "tiene archivos abiertos por otro programa" } else { "Windows no permitió moverla (${drain.os.Fail { code }.text()})" })?
+    }
+    if fault == .AfterMove { stop(CUT)? }
+    drain.os.close(checked.handle)
+    open = false
+    settle(mut s, mut held)
+    held
+}
+
+/// Fija el estado mirando dónde quedó realmente la carpeta.
+priv fn settle(mut s: drain.store.Store, mut h: drain.store.Held) needs { drain.os.Files, std.sys.Fs } {
+    // Con el disco desconectado no se puede concluir nada: el registro queda como estaba.
+    let connected = try {
+        let v = drain.os.open(drain.os.volume(h.dest)?.root, .Look)?
+        defer drain.os.close(v)
+        drain.os.info(v)?.volume == h.print.volume
+    } catch { drain.os.Fail { .. } => false }
+    if !connected { return }
+    let at_dest = has_id(h.dest, h)
+    let at_origin = has_id(h.original, h) || (!h.target.is_empty() && has_id(h.target, h))
+    let purging = h.state == .Purging
+    h.state = if purging && at_dest { .Purging }
+        else if purging && drain.os.gone(h.dest) { .Purged }
+        else if at_dest { .Quarantined }
+        else if at_origin { if h.state == .Moving { .Failed } else { .Restored } }
+        else { .Lost }
+    h.note = match h.state {
+        .Purging => "El vaciado se cortó. Falta borrar una parte y ya no se puede restaurar."
+        .Lost => "La carpeta no está en la cuarentena ni en su lugar original. Drain no la va a tocar."
+        _ => ""
+    }
+    if h.state is .Failed | .Restored | .Purged { clean_slot(h) }
+    let _ = keep(mut s, h)
+}
+
+/// Quita el inventario y la carpeta contenedora, solo si no queda nada más.
+priv fn clean_slot(h: drain.store.Held) needs { drain.os.Files, std.sys.Fs } {
+    if !drain.os.gone(h.dest) { return }
+    if drain.os.parent(h.dest) is .Some(slot) { let _ = remove_slot(slot) }
+}
+
+/// Resuelve lo que quedó a medias en un cierre anterior. Devuelve cuántos casos había.
+pub fn recover(mut s: drain.store.Store) -> u64 needs { drain.os.Files, std.sys.Fs } {
+    let pending: Vec<drain.store.Held> = []
+    for h in s.held { if h.state is .Moving | .Restoring | .Purging | .Lost { pending.push(h.clone()) } }
+    for i in 0..pending.len() {
+        let h = pending[i].clone()
+        settle(mut s, mut h)
+    }
+    pending.len()
+}
+
+/// Crea los tramos que falten entre la raíz elegida y `parent`, sin atravesar enlaces.
+priv fn ensure_parent(root: str, parent: str) needs { drain.os.Files } fails { drain.tree.Blocked } {
+    if !drain.os.within(parent, root) { stop("el destino queda fuera de la carpeta elegida")? }
+    let (r, _) = drain.tree.open_exact(root, .Look, false)?
+    drain.os.close(r)
+    let missing: Vec<str> = []
+    let at = parent.clone()
+    while drain.os.gone(at) {
+        missing.push(at.clone())
+        let .Some(up) = drain.os.parent(at) else { stop("el destino no es válido")?; return }
+        at = up
+    }
+    let (h, _) = drain.tree.open_exact(at, .Look, false)?
+    drain.os.close(h)
+    for i in 0..missing.len() {
+        drain.os.make_dir(missing[missing.len() - 1 - i], false) catch { f => { fail drain.tree.Blocked { why: "no se pudo recrear la carpeta de destino (${f.text()})" } } }
+    }
+}
+
+priv fn save(mut s: drain.store.Store, h: drain.store.Held) needs { drain.os.Files } fails { drain.tree.Blocked } {
+    s.put_held(h) catch { p => { fail drain.tree.Blocked { why: p.why } } }
+}
+
+/// Devuelve la carpeta a su lugar. Con `aside`, al lado y con otro nombre.
+pub fn restore(mut s: drain.store.Store, mut h: drain.store.Held, aside: bool, fault: Fault) -> Restored needs { drain.os.Files, std.sys.Fs } fails { drain.tree.Blocked } {
+    if h.state != .Quarantined { stop("no está disponible para restaurar")? }
+    let (handle, info) = drain.tree.open_exact(h.dest, .Move, true)?
+    let open = true
+    defer { if open { drain.os.close(handle) } }
+    if !h.print.same_place(info) { stop("lo que hay en la cuarentena no es lo que Drain guardó")? }
+    let intact = try { drain.tree.read(handle)?.print(info) == h.print } catch { drain.tree.Blocked { .. } => false }
+    let .Some(parent) = drain.os.parent(h.original) else { stop("el destino no es válido")?; return Restored.Conflict { path: "" } }
+    ensure_parent(h.root, parent)?
+    let (into, _) = drain.tree.open_exact(parent, .Receive, true)?
+    defer drain.os.close(into)
+    let name = drain.os.base_name(h.original)
+    if aside { name = "$name.drain-restaurado-${h.id[0..8]}" }
+    let target = drain.os.join(parent, name)
+    h.state = .Restoring
+    h.target = target.clone()
+    h.note = ""
+    save(mut s, h)?
+    if fault == .AfterRestoreJournal { stop(CUT)? }
+    // Windows rechaza el movimiento si el nombre ya existe: no hay forma de pisar nada.
+    let code = try { drain.os.move_into(handle, into, name)?; 0 } catch { drain.os.Fail { code } => code }
+    if code != 0 {
+        h.state = .Quarantined
+        save(mut s, h)?
+        if code == 80 || code == 183 || (code == 5 && !drain.os.gone(target)) { return Restored.Conflict { path: target } }
+        stop("Windows no permitió restaurarla (${drain.os.Fail { code }.text()})")?
+    }
+    if fault == .AfterRestoreMove { stop(CUT)? }
+    drain.os.close(handle)
+    open = false
+    h.state = .Restored
+    if aside { h.note = target.clone() }
+    save(mut s, h)?
+    clean_slot(h)
+    Restored.Done { path: target, note: if intact { "" } else { "El contenido había cambiado mientras estaba en cuarentena." } }
+}
+
+/// Comprueba que lo guardado sigue siendo lo que se movió. Quien llama cierra el handle.
+priv fn verify(h: drain.store.Held) -> (drain.os.Handle, drain.tree.Tree) needs { drain.os.Files, std.sys.Fs } fails { drain.tree.Blocked } {
+    if !(h.state is .Quarantined | .Purging) { stop("no está disponible para vaciar")? }
+    let (handle, info) = drain.tree.open_exact(h.dest, .Move, true)?
+    errdefer drain.os.close(handle)
+    if !h.print.same_place(info) { stop("lo que hay en la cuarentena no es lo que Drain guardó")? }
+    let tree = drain.tree.read(handle)?
+    if h.state == .Quarantined {
+        if tree.print(info) != h.print { stop("el contenido cambió desde que se movió")? }
+        return (handle, tree)
+    }
+    // Tras un corte solo puede quedar un subconjunto de lo registrado.
+    let .Some(slot) = drain.os.parent(h.dest) else { stop("el registro no es válido")?; return (handle, tree) }
+    let manifest = std.sys.Fs.read_text(drain.os.join(slot, MANIFEST)) catch { std.sys.IoError { .. } | std.Malformed { .. } => { fail drain.tree.Blocked { why: "falta el inventario de la cuarentena" } } }
+    if drain.os.sha(manifest) != h.manifest { stop("el inventario de la cuarentena cambió")? }
+    let known: Set<str> = Set.new()
+    for line in manifest.split("\n") { let _ = known.insert(line.clone()) }
+    for line in tree.manifest().split("\n") { if !known.contains(line.clone()) { stop("hay archivos que Drain no guardó")? } }
+    (handle, tree)
+}
+
+/// Motivo por el que no se puede vaciar, o vacío.
+pub fn cannot_purge(h: drain.store.Held) -> str needs { drain.os.Files, std.sys.Fs } {
+    try {
+        let (handle, _) = verify(h)?
+        drain.os.close(handle)
+        ""
+    } catch { drain.tree.Blocked { why } => why }
+}
+
+/// Borra un elemento verificado. Devuelve los bytes cuyo último enlace se eliminó.
+pub fn purge(mut s: drain.store.Store, mut h: drain.store.Held, fault: Fault) -> u64 needs { drain.os.Files, std.sys.Fs } fails { drain.tree.Blocked } {
+    let (handle, tree) = verify(h)?
+    h.state = .Purging
+    save(mut s, h) catch { b => { drain.os.close(handle); fail drain.tree.Blocked { why: b.why } } }
+    let known: Map<str, u64> = Map.new()
+    for i in 0..tree.files.len() { known.insert(tree.files[i].rel.clone(), i) }
+    let freed: u64 = 0
+    let why = try {
+        purge_dir(handle, "", tree, known, mut freed, fault)?
+        drain.os.delete(handle)?
+        ""
+    } catch {
+        drain.tree.Blocked { why } => why
+        drain.os.Fail { code } => "no se pudo borrar la carpeta (${drain.os.Fail { code }.text()})"
+    }
+    drain.os.close(handle)
+    if why == CUT { stop(CUT)? }
+    h.state = if why.is_empty() { .Purged } else { .Purging }
+    h.note = if why.is_empty() { "" } else { "El vaciado quedó incompleto y ya no se puede restaurar." }
+    s.state.freed += freed
+    s.save() catch { p => { fail drain.tree.Blocked { why: p.why } } }
+    save(mut s, h)?
+    if !why.is_empty() { stop("quedó a medias: $why")? }
+    clean_slot(h)
+    freed
+}
+
+priv fn purge_dir(dir: drain.os.Handle, prefix: str, tree: drain.tree.Tree, known: Map<str, u64>, mut freed: u64, fault: Fault) needs { drain.os.Files } fails { drain.tree.Blocked } {
+    let items = drain.os.list(dir) catch { f => { fail drain.tree.Blocked { why: f.text() } } }
+    for item in items {
+        let rel = if prefix.is_empty() { item.name.clone() } else { "$prefix\\${item.name}" }
+        let access: drain.os.Access = if item.is_dir() { .Move } else { .Delete }
+        let child = drain.os.open_child(dir, item.name, access, item.is_dir(), true) catch { f => { fail drain.tree.Blocked { why: "no se pudo abrir un archivo (${f.text()})" } } }
+        defer drain.os.close(child)
+        let info = drain.os.info(child) catch { f => { fail drain.tree.Blocked { why: f.text() } } }
+        if info.is_link() { stop("apareció un enlace")? }
+        if info.is_dir() { purge_dir(child, rel, tree, known, mut freed, fault)? }
+        else {
+            let same = if known.lookup(rel) is .Some(i) { tree.files[i].id == info.id && tree.files[i].modified == info.modified && tree.files[i].size == info.size } else { false }
+            if !same { stop("apareció un archivo que no estaba registrado")? }
+        }
+        drain.os.delete(child) catch { f => { fail drain.tree.Blocked { why: "no se pudo borrar un archivo (${f.text()})" } } }
+        if !info.is_dir() && info.links <= 1 { freed += info.allocated }
+        if fault == .MidPurge { stop(CUT)? }
+    }
+}
