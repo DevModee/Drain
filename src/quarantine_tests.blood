@@ -446,7 +446,7 @@ test "deleting node_modules removes its symbolic links and nothing behind them" 
         assert done.done.len() == 1
         // Restored, the links still lead to the same place.
         assert g.restore(done.done[0].id, false)? is .Done { .. }
-        assert std.sys.Fs.stat("$at/node_modules/.bin/pad")?.len == 50_000 && std.sys.Fs.exists("$at/node_modules/local/Cargo.toml")?
+        assert std.sys.Fs.read("$at/node_modules/.bin/pad")?.len() == 50_000 && std.sys.Fs.exists("$at/node_modules/local/Cargo.toml")?
         drain.fixture.measure(mut g, 1000)?
         let q = g.plan_move([drain.fixture.row(g, .NodeModules)], drain.fixture.now())?
         let out = g.run_move(q.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?
