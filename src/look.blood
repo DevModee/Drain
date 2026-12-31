@@ -1,0 +1,286 @@
+/// Colores, letras, iconos y controles. Un solo lugar para lo que se repite en las pantallas.
+namespace drain.look
+
+pub const W: f32 = 396.0
+pub const H: f32 = 572.0
+pub const PAD: f32 = 16.0
+/// Ancho útil.
+pub const IN: f32 = 364.0
+
+pub const BG: u32 = 0x171618
+pub const TEXT: u32 = 0xF9F6F2
+pub const SOFT: u32 = 0xD2CECA
+pub const DIM: u32 = 0xACA9A9
+pub const HOT: u32 = 0xFF5C37
+pub const AMBER: u32 = 0xEFBB71
+pub const LAVENDER: u32 = 0xAB98EC
+pub const BRAND: u32 = 0xFF2738
+pub const INK: u32 = 0x1C0906
+
+pub const REGULAR: u8 = 0
+pub const MEDIUM: u8 = 1
+pub const SEMI: u8 = 2
+
+pub fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+/// Velo claro. La mezcla se hace en luz lineal, donde un alfa chico pesa más que su número:
+/// `a` es lo que ve el ojo.
+pub fn wash(c: u32, a: f32) -> ui.Color { ui.Color.from_rgb(c, std.f32.pow(a, 1.8)) }
+
+pub fn fixed(pt: f32) -> ui.Sizing { ui.Sizing.Fixed { pt } }
+
+pub fn tint(c: drain.rules.Category) -> u32 { match c { .Builds => HOT, .Agents => AMBER, .Deps => LAVENDER } }
+
+pub fn font(size: f32, face: u8) -> ui.Font { ui.Font { size_pt: size, face, explicit_face: true, tabular_digits: true, line_height: std.f32.ceil(size * 1.42) } }
+
+pub fn text<M>(mut v: ui.View<M>, key: str, s: str, size: f32, face: u8, color: u32) {
+    let st = v.style(ui.Style { font: font(size, face), color: .Some(rgb(color)) })
+    v.text(key, s, st)
+}
+
+/// Párrafo que ocupa el ancho y corta por palabras.
+pub fn para<M>(mut v: ui.View<M>, key: str, s: str, size: f32, color: u32) {
+    let f = ui.Font { size_pt: size, face: REGULAR, explicit_face: true, tabular_digits: true, line_height: std.f32.ceil(size * 1.42) }
+    let st = v.style(ui.Style { font: f, color: .Some(rgb(color)) })
+    v.text_box(key, s, .Fill, .Hug, st)
+}
+
+/// Corta por el medio con puntos suspensivos: el final de una ruta es lo que la identifica.
+pub fn middle<M>(mut v: ui.View<M>, s: str, size: f32, face: u8, w: f32) -> str {
+    let f = font(size, face)
+    if v.measure_text(s, f) <= w { return s.clone() }
+    let (lo, hi) = (0u64, s.len())
+    let best = "…"
+    while lo < hi {
+        let keep = (lo + hi + 1) / 2
+        let tail = keep * 3 / 5
+        let a = std.text.floor_char_boundary(s, keep - tail)
+        let b = std.text.floor_char_boundary(s, s.len() - tail)
+        let cut = "${s[0..a]}…${s[b..s.len()]}"
+        if v.measure_text(cut, f) <= w { lo = keep; best = cut } else { hi = keep - 1 }
+    }
+    best
+}
+
+/// Fondo y borde de lo que se puede apretar. El borde claro aparece con el foco del teclado.
+pub fn press(id: ui.Id, radius: f32, base: Option<ui.Color> = .None) -> ui.Style {
+    ui.Style {
+        radius, bg: base, border_w: 1.0, border: .Some(ui.Color.clear())
+        hover_bg: .Some(wash(0xFFFFFF, if base is .None { 0.055 } else { 0.13 })), pressed_bg: .Some(wash(0xFFFFFF, if base is .None { 0.08 } else { 0.17 }))
+        hover_border: .Some(ui.Color.clear()), pressed_border: .Some(wash(0xFFFFFF, 0.75)), focus_for: id
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Icon { Cube, Agent, Layers, Right, Down, Up, Left, Refresh, Gear, Box, Check, Close, Plus, Minus, Folder, Alert, Lock }
+
+pub fn icon_of(c: drain.rules.Category) -> Icon { match c { .Builds => .Cube, .Agents => .Agent, .Deps => .Layers } }
+
+priv fn line(mut c: ui.canvas.Ctx, pts: [f32], k: f32, st: ui.canvas.StrokeStyle) {
+    let i: u64 = 0
+    while i + 3 < pts.len() {
+        c.line(ui.canvas.Pt.new(pts[i] * k, pts[i + 1] * k), ui.canvas.Pt.new(pts[i + 2] * k, pts[i + 3] * k), st)
+        i += 2
+    }
+}
+
+/// Trazos en una grilla de 24.
+priv fn strokes(mut c: ui.canvas.Ctx, which: Icon, size: f32, ink: ui.Color) {
+    let k = size / 24.0
+    let st = ui.canvas.StrokeStyle { width: 1.7 * k, ink }
+    match which {
+        .Cube => {
+            line(mut c, [12.0, 2.0, 3.0, 7.0, 3.0, 17.0, 12.0, 22.0, 21.0, 17.0, 21.0, 7.0, 12.0, 2.0], k, st)
+            line(mut c, [3.0, 7.0, 12.0, 12.0, 21.0, 7.0], k, st)
+            line(mut c, [12.0, 12.0, 12.0, 22.0], k, st)
+        }
+        .Agent => {
+            line(mut c, [5.0, 6.0, 19.0, 6.0, 20.6, 6.7, 21.0, 8.0, 21.0, 18.0, 20.4, 19.6, 19.0, 20.0, 5.0, 20.0, 3.4, 19.4, 3.0, 18.0, 3.0, 8.0, 3.6, 6.4, 5.0, 6.0], k, st)
+            line(mut c, [12.0, 6.0, 12.0, 2.0], k, st)
+            line(mut c, [8.0, 12.0, 8.0, 14.0], k, st)
+            line(mut c, [16.0, 12.0, 16.0, 14.0], k, st)
+        }
+        .Layers => {
+            line(mut c, [2.0, 7.0, 12.0, 2.0, 22.0, 7.0, 12.0, 12.0, 2.0, 7.0], k, st)
+            line(mut c, [2.0, 12.0, 12.0, 17.0, 22.0, 12.0], k, st)
+            line(mut c, [2.0, 17.0, 12.0, 22.0, 22.0, 17.0], k, st)
+        }
+        .Right => line(mut c, [9.0, 5.0, 16.0, 12.0, 9.0, 19.0], k, st)
+        .Left => line(mut c, [15.0, 5.0, 8.0, 12.0, 15.0, 19.0], k, st)
+        .Down => line(mut c, [5.0, 9.0, 12.0, 16.0, 19.0, 9.0], k, st)
+        .Up => line(mut c, [5.0, 15.0, 12.0, 8.0, 19.0, 15.0], k, st)
+        .Refresh => {
+            c.arc(ui.canvas.Pt.new(12.0 * k, 12.0 * k), 8.0 * k, -0.6, 4.4, st)
+            line(mut c, [19.4, 2.6, 19.0, 7.6, 14.0, 7.2], k, st)
+        }
+        .Gear => {
+            c.arc(ui.canvas.Pt.new(12.0 * k, 12.0 * k), 3.2 * k, 0.0, 6.2831855, st)
+            c.arc(ui.canvas.Pt.new(12.0 * k, 12.0 * k), 7.2 * k, 0.0, 6.2831855, st)
+            for i in 0..8u64 {
+                let a = i.to_f32() * 0.7853982
+                let (x, y) = (std.f32.cos(a), std.f32.sin(a))
+                c.line(ui.canvas.Pt.new((12.0 + x * 7.2) * k, (12.0 + y * 7.2) * k), ui.canvas.Pt.new((12.0 + x * 10.0) * k, (12.0 + y * 10.0) * k), st)
+            }
+        }
+        .Box => {
+            line(mut c, [3.0, 4.0, 21.0, 4.0, 21.0, 9.0, 3.0, 9.0, 3.0, 4.0], k, st)
+            line(mut c, [4.5, 9.0, 4.5, 20.0, 19.5, 20.0, 19.5, 9.0], k, st)
+            line(mut c, [10.0, 13.0, 14.0, 13.0], k, st)
+        }
+        .Check => line(mut c, [4.5, 12.5, 10.0, 18.0, 20.0, 6.5], k, ui.canvas.StrokeStyle { width: 2.6 * k, ink })
+        .Close => { line(mut c, [6.0, 6.0, 18.0, 18.0], k, st); line(mut c, [18.0, 6.0, 6.0, 18.0], k, st) }
+        .Plus => { line(mut c, [12.0, 5.0, 12.0, 19.0], k, st); line(mut c, [5.0, 12.0, 19.0, 12.0], k, st) }
+        .Minus => line(mut c, [5.0, 12.0, 19.0, 12.0], k, st)
+        .Folder => line(mut c, [3.0, 5.0, 9.0, 5.0, 11.5, 8.0, 21.0, 8.0, 21.0, 19.0, 3.0, 19.0, 3.0, 5.0], k, st)
+        .Alert => { line(mut c, [12.0, 3.0, 22.0, 20.0, 2.0, 20.0, 12.0, 3.0], k, st); line(mut c, [12.0, 10.0, 12.0, 14.0], k, st); line(mut c, [12.0, 16.8, 12.0, 17.2], k, st) }
+        .Lock => {
+            line(mut c, [5.0, 11.0, 19.0, 11.0, 19.0, 21.0, 5.0, 21.0, 5.0, 11.0], k, st)
+            line(mut c, [8.0, 11.0, 8.0, 7.0], k, st)
+            line(mut c, [16.0, 11.0, 16.0, 7.0], k, st)
+            c.arc(ui.canvas.Pt.new(12.0 * k, 7.0 * k), 4.0 * k, 3.1415927, 6.2831855, st)
+        }
+    }
+}
+
+pub fn icon<M>(mut v: ui.View<M>, key: str, which: Icon, size: f32, color: u32) {
+    v.canvas_static("$key-$which-$color", ui.Size { w: size, h: size }, { mut c => strokes(mut c, which, size, rgb(color)) })
+    v.decorative()
+}
+
+/// Un botón que es solo un icono. `label` es lo que lee un lector de pantalla.
+pub fn icon_button<M>(mut v: ui.View<M>, key: str, which: Icon, label: str, color: u32, move msg: M) {
+    let st = v.style(press(v.scope_id().child(key), 8.0))
+    v.col(key, ui.Box { w: fixed(30.0), h: fixed(30.0), align: .Center, justify: .Center, style: st }) { mut v => icon(mut v, "i", which, 16.0, color) }
+    v.on_click(move msg)
+    v.describe_label(label)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Tone { Primary, Plain, Danger, Off }
+
+/// Botón de texto. `w` en cero ocupa lo que quede.
+pub fn button<M>(mut v: ui.View<M>, key: str, label: str, tone: Tone, w: f32, move msg: M) {
+    let id = v.scope_id().child(key)
+    let base = match tone {
+        .Primary => ui.Style { hover_bg: .Some(rgb(0xFF7354)), pressed_bg: .Some(rgb(0xFF7354)), ..press(id, 10.0, .Some(rgb(HOT))) }
+        .Danger => ui.Style { hover_bg: .Some(rgb(0xE8434F)), pressed_bg: .Some(rgb(0xE8434F)), ..press(id, 10.0, .Some(rgb(0xC92F3B))) }
+        _ => press(id, 10.0, .Some(wash(0xFFFFFF, 0.075)))
+    }
+    let st = v.style(base)
+    v.row(key, ui.Box { w: if w > 0.0 { fixed(w) } else { .Fill }, h: fixed(40.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        text(mut v, "t", label, 12.5, if tone is .Plain | .Off { MEDIUM } else { SEMI }, match tone { .Primary => INK, .Danger => 0xFFFFFF, .Plain => TEXT, .Off => 0x969395 })
+    }
+    if tone == .Off { v.describe(ui.DISABLED, "") } else { v.on_click(move msg) }
+    v.describe_label(label)
+}
+
+/// Acción chica de texto.
+pub fn link<M>(mut v: ui.View<M>, key: str, label: str, color: u32, move msg: M) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 5.0), ..press(v.scope_id().child(key), 7.0) })
+    v.row(key, ui.Box { w: .Hug, align: .Center, style: st }) { mut v => text(mut v, "t", label, 12.0, MEDIUM, color) }
+    v.on_click(move msg)
+    v.describe_label(label)
+}
+
+pub fn check<M>(mut v: ui.View<M>, key: str, on: bool, color: u32) {
+    let st = v.style(ui.Style { radius: 5.0, border_w: 1.5, border: .Some(if on { rgb(color) } else { wash(0xFFFFFF, 0.38) }), bg: if on { .Some(rgb(color)) } else { .None } })
+    v.col(key, ui.Box { w: fixed(17.0), h: fixed(17.0), align: .Center, justify: .Center, style: st }) { mut v => if on { icon(mut v, "c", .Check, 11.0, INK) } }
+}
+
+pub fn rule<M>(mut v: ui.View<M>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(rgb(0x2C2B2D)) })
+    v.rect(key, ui.Box { w: .Fill, h: fixed(1.0), style: st })
+}
+
+pub fn gap<M>(mut v: ui.View<M>, key: str, h: f32) { v.spacer(key, fixed(1.0), fixed(h)) }
+
+/// Llave de encendido con su texto y una aclaración.
+pub fn toggle<M>(mut v: ui.View<M>, key: str, label: str, hint: str, on: bool, move msg: M) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(6.0, 8.0), ..press(v.scope_id().child(key), 9.0) })
+    v.row(key, ui.Box { align: .Center, gap: 12.0, style: st }) { mut v =>
+        v.col("t", ui.Box { gap: 1.0 }) { mut v =>
+            text(mut v, "l", label, 12.5, MEDIUM, TEXT)
+            if !hint.is_empty() { para(mut v, "h", hint, 11.5, DIM) }
+        }
+        let track = v.style(ui.Style { radius: 9.0, bg: .Some(if on { rgb(HOT) } else { wash(0xFFFFFF, 0.2) }), pad: ui.Insets.all(2.0) })
+        v.row("sw", ui.Box { w: fixed(32.0), h: fixed(18.0), justify: if on { .End } else { .Start }, align: .Center, style: track }) { mut v =>
+            let knob = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(if on { INK } else { 0xF9F6F2 })) })
+            v.rect("k", ui.Box { w: fixed(14.0), h: fixed(14.0), style: knob })
+        }
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+    v.describe_switch(on)
+}
+
+// Isotipo
+
+priv fn cubic(a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32), t: f32) -> (f32, f32) {
+    let u: f32 = 1.0 - t
+    let (x, y, z, w) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+    (x * a.0 + y * b.0 + z * c.0 + w * d.0, x * a.1 + y * b.1 + z * c.1 + w * d.1)
+}
+
+const STEPS: u64 = 12
+
+priv fn point(p: (f32, f32), k: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(p.0 * k, p.1 * k) }
+
+/// El isotipo de `brand/drain-isotipo.svg`, relleno con triángulos y con el contorno suavizado.
+pub fn mark<M>(mut v: ui.View<M>, key: str, size: f32) {
+    v.canvas_static(key, ui.Size { w: size, h: size }, { mut c => paint_mark(mut c, size) })
+    v.describe_image("Drain")
+}
+
+priv fn paint_mark(mut c: ui.canvas.Ctx, size: f32) {
+    let k = size / 64.0
+    let ink = rgb(BRAND)
+    let edge = ui.canvas.StrokeStyle { width: 0.7, ink }
+    // La banda de afuera, entre sus dos contornos.
+    let outer: Vec<(f32, f32)> = [(12.0, 5.0), (37.0, 5.0)]
+    let inner: Vec<(f32, f32)> = [(5.0, 16.0), (36.0, 16.0)]
+    for i in 1..STEPS + 1 {
+        let t = i.to_f32() / STEPS.to_f32()
+        outer.push(cubic((37.0, 5.0), (54.0, 5.0), (64.0, 17.0), (61.0, 33.0), t))
+        inner.push(cubic((36.0, 16.0), (46.0, 16.0), (52.0, 22.0), (50.0, 31.0), t))
+    }
+    for i in 1..STEPS + 1 {
+        let t = i.to_f32() / STEPS.to_f32()
+        outer.push(cubic((61.0, 33.0), (58.0, 49.0), (45.0, 59.0), (28.0, 59.0), t))
+        inner.push(cubic((50.0, 31.0), (48.0, 41.0), (40.0, 48.0), (29.0, 48.0), t))
+    }
+    outer.push((7.0, 59.0))
+    inner.push((14.0, 48.0))
+    for i in 1..outer.len() {
+        let (a, b, d, e) = (point(outer[i - 1], k), point(outer[i], k), point(inner[i - 1], k), point(inner[i], k))
+        c.tri_solid(a, b, d, ink, 0)
+        c.tri_solid(b, e, d, ink, 0)
+        c.line(a, b, edge)
+        c.line(d, e, edge)
+    }
+    c.line(point(outer[0], k), point(inner[0], k), edge)
+    c.line(point(outer[outer.len() - 1], k), point(inner[inner.len() - 1], k), edge)
+    // La gota de adentro, en abanico desde su muesca.
+    let drop: Vec<(f32, f32)> = [(0.0, 32.0), (7.0, 21.0), (35.0, 21.0)]
+    for i in 1..STEPS + 1 { drop.push(cubic((35.0, 21.0), (43.0, 21.0), (47.0, 26.0), (45.0, 33.0), i.to_f32() / STEPS.to_f32())) }
+    for i in 1..STEPS + 1 { drop.push(cubic((45.0, 33.0), (43.0, 40.0), (37.0, 43.0), (29.0, 43.0), i.to_f32() / STEPS.to_f32())) }
+    drop.push((17.0, 43.0))
+    let notch = point((24.0, 32.0), k)
+    for i in 1..drop.len() {
+        let (a, b) = (point(drop[i - 1], k), point(drop[i], k))
+        c.tri_solid(notch, a, b, ink, 0)
+        c.line(a, b, edge)
+    }
+}
+
+/// Resplandor cálido arriba a la derecha.
+pub fn glow(mut c: ui.canvas.Ctx) {
+    let (cx, cy, rx, ry) = (W * 0.87, 1.0f32, W * 0.6, 150.0f32)
+    let (warm, none) = (ui.Color.from_rgb(0x361815, 0.5), ui.Color.from_rgb(0x361815, 0.0))
+    let last = ui.canvas.Pt.new(cx + rx, cy)
+    for i in 1..49u64 {
+        let a = i.to_f32() / 48.0 * 6.2831855
+        let next = ui.canvas.Pt.new(cx + rx * std.f32.cos(a), cy + ry * std.f32.sin(a))
+        c.tri(ui.canvas.Pt.new(cx, cy), last, next, warm, none, none, 0)
+        last = next
+    }
+}
