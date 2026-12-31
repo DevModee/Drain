@@ -5,22 +5,22 @@ test "recognizes each origin and leaves personal things alone" {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        drain.fixture.cargo("$r\\dev\\vein ñandú", 100_000)?
-        drain.fixture.next("$r\\dev\\sitio")?
+        drain.fixture.cargo(drain.os.native("$r/dev/vein ñandú"), 100_000)?
+        drain.fixture.next(drain.os.native("$r/dev/sitio"))?
         // Blood project with output, manifest and lock.
-        drain.fixture.file("$r\\dev\\hola\\package.blood", 100)?
-        drain.fixture.file("$r\\dev\\hola\\package.lock", 100)?
-        drain.fixture.file("$r\\dev\\hola\\build\\hola.exe", 80_000)?
+        drain.fixture.file(drain.os.native("$r/dev/hola/package.blood"), 100)?
+        drain.fixture.file(drain.os.native("$r/dev/hola/package.lock"), 100)?
+        drain.fixture.file(drain.os.native("$r/dev/hola/build/hola.exe"), 80_000)?
         // Personal folder that just happens to be called build.
-        drain.fixture.file("$r\\dev\\fotos\\build\\vacaciones.jpg", 500_000)?
+        drain.fixture.file(drain.os.native("$r/dev/fotos/build/vacaciones.jpg"), 500_000)?
         // Gradle, .NET and Python.
-        drain.fixture.file("$r\\dev\\movil\\app\\build.gradle.kts", 10)?
-        drain.fixture.file("$r\\dev\\movil\\app\\build\\app.apk", 30_000)?
-        drain.fixture.file("$r\\dev\\net\\App.csproj", 10)?
-        drain.fixture.file("$r\\dev\\net\\obj\\a.dll", 30_000)?
-        drain.fixture.file("$r\\dev\\py\\.venv\\pyvenv.cfg", 10)?
-        drain.fixture.file("$r\\dev\\py\\.venv\\Lib\\x.py", 30_000)?
-        let o = drain.fixture.scan([("$r\\dev", .Folder)], [])
+        drain.fixture.file(drain.os.native("$r/dev/movil/app/build.gradle.kts"), 10)?
+        drain.fixture.file(drain.os.native("$r/dev/movil/app/build/app.apk"), 30_000)?
+        drain.fixture.file(drain.os.native("$r/dev/net/App.csproj"), 10)?
+        drain.fixture.file(drain.os.native("$r/dev/net/obj/a.dll"), 30_000)?
+        drain.fixture.file(drain.os.native("$r/dev/py/.venv/pyvenv.cfg"), 10)?
+        drain.fixture.file(drain.os.native("$r/dev/py/.venv/Lib/x.py"), 30_000)?
+        let o = drain.fixture.scan([(drain.os.native("$r/dev"), .Folder)], [])
         assert !o.cancelled && o.error_count == 0
         let .Some(i) = drain.fixture.find(o, .CargoIncremental) else { assert false; return }
         assert o.entries[i].project == "vein ñandú"
@@ -40,7 +40,7 @@ test "recognizes each origin and leaves personal things alone" {
         assert drain.fixture.count(o, .GradleBuild) == 1
         assert drain.fixture.count(o, .DotnetObj) == 1 && drain.fixture.count(o, .CargoDeps) == 1
         let .Some(m) = drain.fixture.find(o, .NodeModules) else { assert false; return }
-        assert o.entries[m].movable && o.entries[m].home == "$r\\dev\\sitio"
+        assert o.entries[m].movable && o.entries[m].home == drain.os.native("$r/dev/sitio")
         assert drain.fixture.count(o, .PythonVenv) == 1
         for e in o.entries { assert !e.path.contains("fotos") }
     }
@@ -52,18 +52,18 @@ test "agent profiles, worktree and accounting without duplicates" {
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
         for p in ["claude", "claude2"] {
-            drain.fixture.file("$r\\$p\\projects\\a\\sesion.jsonl", 40_000)?
-            drain.fixture.file("$r\\$p\\history.jsonl", 20_000)?
-            drain.fixture.file("$r\\$p\\cache\\x", 50_000)?
-            drain.fixture.file("$r\\$p\\debug\\y.txt", 30_000)?
-            drain.fixture.file("$r\\$p\\.credentials.json", 20_000)?
+            drain.fixture.file(drain.os.native("$r/$p/projects/a/sesion.jsonl"), 40_000)?
+            drain.fixture.file(drain.os.native("$r/$p/history.jsonl"), 20_000)?
+            drain.fixture.file(drain.os.native("$r/$p/cache/x"), 50_000)?
+            drain.fixture.file(drain.os.native("$r/$p/debug/y.txt"), 30_000)?
+            drain.fixture.file(drain.os.native("$r/$p/.credentials.json"), 20_000)?
         }
         // Worktree with changes and a target inside.
-        let w = "$r\\home\\.t3\\worktrees\\app\\rama-1"
+        let w = drain.os.native("$r/home/.t3/worktrees/app/rama-1")
         drain.fixture.cargo(w, 100_000)?
-        std.sys.write_text("$w\\.git", "gitdir: $r/repos/app/.git/worktrees/rama-1\n")?
-        drain.fixture.file("$w\\cambios.txt", 25_000)?
-        let o = drain.fixture.scan([("$r\\claude", .Claude), ("$r\\claude2", .Claude), ("$r\\home\\.t3\\worktrees", .T3)], [])
+        std.sys.write_text(drain.os.native("$w/.git"), "gitdir: $r/repos/app/.git/worktrees/rama-1\n")?
+        drain.fixture.file(drain.os.native("$w/cambios.txt"), 25_000)?
+        let o = drain.fixture.scan([(drain.os.native("$r/claude"), .Claude), (drain.os.native("$r/claude2"), .Claude), (drain.os.native("$r/home/.t3/worktrees"), .T3)], [])
         assert drain.fixture.count(o, .AgentSessions) == 2
         assert drain.fixture.count(o, .AgentCache) == 2
         for e in o.entries {
@@ -79,8 +79,8 @@ test "agent profiles, worktree and accounting without duplicates" {
         assert o.entries[i].origin == "T3 Code" && o.entries[i].workspace == "rama-1"
 
         // Overlapping roots: the sum does not change.
-        let one = drain.fixture.scan([("$r\\home", .Folder)], [])
-        let two = drain.fixture.scan([("$r\\home", .Folder), ("$r\\home\\.t3\\worktrees", .T3), (w, .Folder)], [])
+        let one = drain.fixture.scan([(drain.os.native("$r/home"), .Folder)], [])
+        let two = drain.fixture.scan([(drain.os.native("$r/home"), .Folder), (drain.os.native("$r/home/.t3/worktrees"), .T3), (w, .Folder)], [])
         assert drain.fixture.logical(one) == drain.fixture.logical(two)
         assert one.files == two.files
         // Without adding T3, the origin is a guess.
@@ -94,21 +94,21 @@ test "does not follow junctions and respects exclusions" {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        drain.fixture.cargo("$r\\testigo", 100_000)?
-        drain.fixture.file("$r\\dev\\nota.txt", 10)?
-        assert drain.fixture.command(["mklink", "/J", "$r\\dev\\enlace", "$r\\testigo"])
-        let o = drain.fixture.scan([("$r\\dev", .Folder)], [])
+        drain.fixture.cargo(drain.os.native("$r/testigo"), 100_000)?
+        drain.fixture.file(drain.os.native("$r/dev/nota.txt"), 10)?
+        assert drain.fixture.link(drain.os.native("$r/dev/enlace"), drain.os.native("$r/testigo"))
+        let o = drain.fixture.scan([(drain.os.native("$r/dev"), .Folder)], [])
         assert o.entries.is_empty() && o.error_count == 0
 
         // A link inside the cache blocks the move.
-        drain.fixture.cargo("$r\\dev\\app", 90_000)?
-        assert drain.fixture.command(["mklink", "/J", "${drain.fixture.incremental("$r\\dev\\app")}\\otro-02m2kwlge0wf9", "$r\\testigo"])
-        let o2 = drain.fixture.scan([("$r\\dev", .Folder)], [])
+        drain.fixture.cargo(drain.os.native("$r/dev/app"), 90_000)?
+        assert drain.fixture.link(drain.os.native("${drain.fixture.incremental("$r/dev/app")}/otro-02m2kwlge0wf9"), drain.os.native("$r/testigo"))
+        let o2 = drain.fixture.scan([(drain.os.native("$r/dev"), .Folder)], [])
         let .Some(i) = drain.fixture.find(o2, .CargoIncremental) else { assert false; return }
         assert !o2.entries[i].movable && o2.entries[i].blocked == "it contains links to other places"
         assert o2.entries[i].safety == .Review
 
-        let o3 = drain.fixture.scan([("$r\\dev", .Folder)], ["$r\\dev\\app\\target"])
+        let o3 = drain.fixture.scan([(drain.os.native("$r/dev"), .Folder)], [drain.os.native("$r/dev/app/target")])
         assert o3.entries.is_empty()
     }
 }
@@ -118,15 +118,16 @@ test "odd names, permissions and locked files do not spoil the rest" {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        let long = "$r\\dev\\日本語 con espacios ${"largo".repeat(20)}"
+        let long = drain.os.native("$r/dev/日本語 con espacios ${"largo".repeat(20)}")
         drain.fixture.cargo(long, 100_000)?
-        drain.fixture.cargo("$r\\dev\\app", 100_000)?
-        drain.fixture.next("$r\\dev\\cerrado")?
-        let shut = "$r\\dev\\cerrado\\node_modules\\left-pad"
+        drain.fixture.cargo(drain.os.native("$r/dev/app"), 100_000)?
+        drain.fixture.next(drain.os.native("$r/dev/cerrado"))?
+        let shut = drain.os.native("$r/dev/cerrado/node_modules/left-pad")
         let me = std.sys.Env.var("USERNAME") ?? "nadie"
-        assert drain.fixture.command(["icacls", shut.clone(), "/deny", "$me:(RX)"])
-        let o = drain.fixture.scan([("$r\\dev", .Folder)], [])
-        assert drain.fixture.command(["icacls", shut, "/remove:d", me])
+        let windows = std.os.target() is .Windows
+        assert drain.fixture.command(if windows { ["icacls", shut.clone(), "/deny", "$me:(RX)"] } else { ["chmod", "000", shut.clone()] })
+        let o = drain.fixture.scan([(drain.os.native("$r/dev"), .Folder)], [])
+        assert drain.fixture.command(if windows { ["icacls", shut, "/remove:d", me] } else { ["chmod", "700", shut] })
         assert o.error_count == 1 && o.errors[0].message == "No permission to read"
         assert drain.fixture.count(o, .CargoIncremental) == 2
         for e in o.entries { if e.kind == .CargoIncremental { assert e.movable } }
@@ -138,9 +139,9 @@ test "canceling returns no results" {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        drain.fixture.cargo("$r\\dev\\app", 100_000)?
+        drain.fixture.cargo(drain.os.native("$r/dev/app"), 100_000)?
         let cancel = std.sync.Atomic.new(1u32)
-        let root = drain.scan.Root { id: 1, path: "$r\\dev", kind: .Folder, alias: "", volume: 0, file_id: 0 }
+        let root = drain.scan.Root { id: 1, path: drain.os.native("$r/dev"), kind: .Folder, alias: "", volume: 0, file_id: 0 }
         let o = drain.scan.run(drain.scan.Input { roots: [move root], exclusions: [], skip: [], quiet_ms: 0, now: 0 }, cancel, { p => drain.fixture.no_progress(p) })
         assert o.cancelled && o.entries.is_empty()
     }

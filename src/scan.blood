@@ -147,7 +147,7 @@ struct Run {
     places: Vec<Place> = []
     accs: Vec<Acc> = []
     tasks: Vec<Task> = []
-    /// Roots, exclusions and folders to skip, in lowercase.
+    /// Roots, exclusions and folders to skip, as `low` writes them.
     roots: Map<str, u64>
     skip: Set<str>
     out: Output = Output {}
@@ -155,8 +155,8 @@ struct Run {
 }
 
 priv fn low(path: str) -> str {
-    let p = std.text.lower(path)
-    if p.ends_with("\\") { p[0..p.len() - 1].clone() } else { p }
+    let p = drain.os.fold(path)
+    if p.ends_with(drain.os.sep()) { p[0..p.len() - 1].clone() } else { p }
 }
 
 /// Names of a folder in lowercase.
@@ -193,10 +193,10 @@ priv fn Names.dotnet(n: Names, items: Vec<drain.os.Item>) -> bool { n.ends(items
 
 /// Origin deduced only from the location. It is shown as a guess.
 priv fn origin_from_path(path: str) -> str {
-    let p = "${low(path)}\\"
-    if p.contains("\\.t3\\worktrees\\") { "T3 Code" }
-    else if p.contains("\\.claude\\worktrees\\") { "Claude Code" }
-    else if p.contains("\\.codex\\worktrees\\") { "Codex" }
+    let p = "${low(path)}/".replace(drain.os.sep(), "/")
+    if p.contains("/.t3/worktrees/") { "T3 Code" }
+    else if p.contains("/.claude/worktrees/") { "Claude Code" }
+    else if p.contains("/.codex/worktrees/") { "Codex" }
     else { "" }
 }
 
@@ -241,7 +241,7 @@ priv fn Run.trouble(mut r: Run, path: str, ctx: Ctx, code: i32) {
             5 => "No permission to read"
             2 | 3 => "Disappeared during the scan"
             32 => "In use by another program"
-            _ => "Windows error $code"
+            _ => "System error $code"
         }
         r.out.errors.push(Trouble { path: path.clone(), message })
     }
@@ -346,14 +346,14 @@ priv fn Run.enter(mut r: Run, dir: str, mut ctx: Ctx, items: Vec<drain.os.Item>,
 /// Android modules are all called `app`: the folder above says which one it is.
 priv fn project_name(dir: str) -> str {
     let name = drain.os.base_name(dir)
-    if drain.os.same(name, "app") && drain.os.parent(dir) is .Some(up) && !up.ends_with("\\") { return "${drain.os.base_name(up)}/$name" }
+    if drain.os.same(name, "app") && drain.os.parent(dir) is .Some(up) && !up.ends_with(drain.os.sep()) { return "${drain.os.base_name(up)}/$name" }
     name
 }
 
 /// Project that owns a Git worktree, according to its `.git` file.
 priv fn worktree_of(dir: str) -> Option<str> needs { drain.os.Files, std.sys.Fs } {
     let .Some(target) = drain.gitindex.gitdir(dir) else { return .None }
-    // X\.git\worktrees\N
+    // X/.git/worktrees/N
     let .Some(list) = drain.os.parent(target) else { return .None }
     let .Some(git) = drain.os.parent(list) else { return .None }
     let .Some(owner) = drain.os.parent(git) else { return .None }
@@ -453,7 +453,9 @@ priv fn Run.visit(mut r: Run, input: Input, dir: str, at: Ctx, items: Vec<drain.
     if !opaque { r.enter(dir, mut ctx, items, names) }
     let agent: Map<drain.rules.Kind, u64> = Map.new()
     for item in items {
-        if item.is_link() {
+        // `node_modules` is full of symbolic links outside Windows: they count as files.
+        let leaf = item.is_symlink() && ctx.sink != NONE && r.accs[ctx.sink].kind.allows_symlinks()
+        if item.is_link() && !leaf {
             if ctx.sink != NONE { r.accs[ctx.sink].links = true }
             continue
         }
@@ -490,7 +492,7 @@ pub fn run(input: Input, cancel: std.sync.Atomic<u32>, progress: (Progress) -> (
         let nested = for o in 0..input.roots.len() { if o != i && drain.os.within(path, input.roots[o].path) { break true } } else { false }
         let excluded = for e in input.exclusions { if drain.os.within(path, e) { break true } } else { false }
         // Inside another root it can fall in a branch the walk does not visit, like `.git`.
-        if excluded || (nested && !"${low(path)}\\".contains("\\.git\\")) { continue }
+        if excluded || (nested && !"${low(path)}/".contains(drain.os.native("/.git/"))) { continue }
         let ctx = r.root_ctx(input, i)
         r.tasks.push(Task { path, ctx })
     }
@@ -624,5 +626,5 @@ priv fn short_path(path: str, p: Place) -> str {
     if drain.os.same(path, p.project_path) { return "working copy" }
     if !drain.os.within(path, p.project_path) { return drain.os.base_name(path) }
     let rel = path[p.project_path.len() + 1..].clone()
-    rel.replace("\\", "/")
+    rel.replace(drain.os.sep(), "/")
 }
