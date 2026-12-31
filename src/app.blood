@@ -1,4 +1,4 @@
-/// State of the window and what each action does. It never touches the disk or Windows: it leaves requests in `todo`.
+/// State of the window and what each action does. It never touches the disk or the system: it leaves requests in `todo`.
 namespace drain.app
 
 @derive(Copy, Eq, Show)
@@ -310,7 +310,7 @@ priv fn State.plan_purge(mut s: State) {
     s.ask(.PlanPurge { ids: s.held.clone() })
 }
 
-/// Applies what the engine answered. Returns the path to show in File Explorer, if any.
+/// Applies what the engine answered. Returns the path to show in the file manager, if any.
 pub fn State.take(mut s: State, move e: drain.work.Event) -> str {
     match move e {
         .Broken { why } => { s.loading = false; s.broken = why }
@@ -459,8 +459,8 @@ pub fn State.tools(s: State) -> Vec<(str, u64)> {
 
 /// Folder of the project a result belongs to: its path without the part shown as `short`.
 priv fn base_of(path: str, short: str) -> str {
-    let tail = short.replace("/", "\\")
-    if path.len() > tail.len() + 1 && path.ends_with("\\$tail") { path[0..path.len() - tail.len() - 1].clone() } else { path.clone() }
+    let tail = drain.os.native(short)
+    if path.len() > tail.len() + 1 && path.ends_with("${drain.os.sep()}$tail") { path[0..path.len() - tail.len() - 1].clone() } else { path.clone() }
 }
 
 /// Groups the folders of a plan or a result by project, largest first. What is skipped goes last.

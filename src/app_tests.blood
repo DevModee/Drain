@@ -19,7 +19,7 @@ priv fn row(id: str, move e: drain.scan.Entry, grown: i64) -> drain.engine.Row {
 
 priv fn held() -> drain.store.Held {
     drain.store.Held {
-        id: "h1", op: "o1", state: .Quarantined, key: "k", root: "C:\\dev", original: "C:\\dev\\vein\\target\\debug\\incremental", dest: "C:\\datos\\quarantine\\h1", short: "target/debug/incremental"
+        id: "h1", op: "o1", state: .Quarantined, key: "k", root: drain.os.native("C:/dev"), original: drain.os.native("C:/dev/vein/target/debug/incremental"), dest: drain.os.native("C:/datos/quarantine/h1"), short: "target/debug/incremental"
         kind: .CargoIncremental, tool: "Rust", project: "vein", print: drain.tree.Print { volume: 1, id: 2, created: 1, files: 10, logical: 300 * MB, allocated: 300 * MB, hash: "" }, manifest: "", recoverable: 300 * MB, created: 1, target: "", note: ""
     }
 }
@@ -27,17 +27,17 @@ priv fn held() -> drain.store.Held {
 /// Made-up engine: three categories, two drives, a protected row and one in quarantine.
 priv fn view() -> drain.engine.View {
     let rows: Vec<drain.engine.Row> = [
-        row("a", entry("vein", "C:\\dev\\vein\\target\\debug\\incremental", .CargoIncremental, 900 * MB), 200 * MB.to_i64())
-        row("b", entry("vein", "C:\\dev\\vein\\target\\debug", .CargoOutput, 1_500 * MB), 0)
-        row("c", entry("tienda", "D:\\web\\tienda\\.next\\cache\\webpack", .NextWebpack, 400 * MB), 700 * MB.to_i64())
-        row("d", entry("vein", "C:\\dev\\vein\\build", .BloodOutput, 5 * MB), 0)
-        row("e", entry("", "C:\\casa\\.claude\\cache", .AgentCache, 120 * MB), 0)
-        row("f", entry("tienda", "D:\\web\\tienda\\node_modules", .NodeModules, 800 * MB), 0 - 50 * MB.to_i64())
+        row("a", entry("vein", drain.os.native("C:/dev/vein/target/debug/incremental"), .CargoIncremental, 900 * MB), 200 * MB.to_i64())
+        row("b", entry("vein", drain.os.native("C:/dev/vein/target/debug"), .CargoOutput, 1_500 * MB), 0)
+        row("c", entry("tienda", drain.os.native("D:/web/tienda/.next/cache/webpack"), .NextWebpack, 400 * MB), 700 * MB.to_i64())
+        row("d", entry("vein", drain.os.native("C:/dev/vein/build"), .BloodOutput, 5 * MB), 0)
+        row("e", entry("", drain.os.native("C:/casa/.claude/cache"), .AgentCache, 120 * MB), 0)
+        row("f", entry("tienda", drain.os.native("D:/web/tienda/node_modules"), .NodeModules, 800 * MB), 0 - 50 * MB.to_i64())
     ]
-    let scan = drain.store.ScanRow { id: 1, finished: 3_600_000, duration_ms: 900, status: .Complete, scope: "s", files: 60, dirs: 12, error_count: 12, errors: [drain.scan.Trouble { path: "C:\\dev\\vein\\target\\privado", message: "No permission to read" }], total: 3_725 * MB }
+    let scan = drain.store.ScanRow { id: 1, finished: 3_600_000, duration_ms: 900, status: .Complete, scope: "s", files: 60, dirs: 12, error_count: 12, errors: [drain.scan.Trouble { path: drain.os.native("C:/dev/vein/target/privado"), message: "No permission to read" }], total: 3_725 * MB }
     drain.engine.View {
-        roots: [drain.scan.Root { id: 1, path: "C:\\dev", kind: .Folder, alias: "Trabajo", volume: 1, file_id: 1 }]
-        exclusions: [drain.store.Exclusion { id: 1, path: "C:\\dev\\privado" }]
+        roots: [drain.scan.Root { id: 1, path: drain.os.native("C:/dev"), kind: .Folder, alias: "Trabajo", volume: 1, file_id: 1 }]
+        exclusions: [drain.store.Exclusion { id: 1, path: drain.os.native("C:/dev/privado") }]
         drives: [drain.engine.Drive { name: "C:", free: 31_000 * MB, total: 230_000 * MB }, drain.engine.Drive { name: "D:", free: 20_000 * MB, total: 300_000 * MB }]
         results: .Some(drain.engine.Results { scan, rows, reviewable: 3_720 * MB, cleanable: 2_100 * MB, protected: 5 * MB, projects: 2, delta: .Some(drain.engine.Delta { bytes: 850 * MB.to_i64(), since: 0, until: 3_600_000, is_new: false }), no_delta: .Nothing, stale_scope: false })
         held: [held()], held_bytes: 300 * MB, freed: 480 * MB
@@ -51,8 +51,8 @@ priv fn ready() -> drain.app.State {
 }
 
 priv fn plan(kind: drain.engine.PlanKind) -> drain.engine.Plan {
-    let ok = drain.engine.Item { id: "a", kind: .CargoIncremental, tool: "Rust", project: "vein", short: "target/debug/incremental", path: "C:\\dev\\vein\\target\\debug\\incremental", bytes: 900 * MB, blocked: "" }
-    let no = drain.engine.Item { id: "c", kind: .NextWebpack, tool: "Next.js", project: "tienda", short: ".next/cache/webpack", path: "D:\\web\\tienda\\.next\\cache\\webpack", bytes: 400 * MB, blocked: "Cambió hace poco." }
+    let ok = drain.engine.Item { id: "a", kind: .CargoIncremental, tool: "Rust", project: "vein", short: "target/debug/incremental", path: drain.os.native("C:/dev/vein/target/debug/incremental"), bytes: 900 * MB, blocked: "" }
+    let no = drain.engine.Item { id: "c", kind: .NextWebpack, tool: "Next.js", project: "tienda", short: ".next/cache/webpack", path: drain.os.native("D:/web/tienda/.next/cache/webpack"), bytes: 400 * MB, blocked: "Cambió hace poco." }
     drain.engine.Plan { id: "p1", kind, items: [ok, no], bytes: 900 * MB, count: 1 }
 }
 
@@ -338,7 +338,7 @@ test "every screen fits the panel, reads well and names its controls, in both la
 }
 
 priv fn anchor(found: bool, icon: (i32, i32, i32, i32), work: (i32, i32, i32, i32), scale: f32) -> drain.shell.Anchor {
-    drain.shell.Anchor { found, icon: drain.shell.Rect { left: icon.0, top: icon.1, right: icon.2, bottom: icon.3 }, work: drain.shell.Rect { left: work.0, top: work.1, right: work.2, bottom: work.3 }, scale }
+    drain.shell.Anchor { found, icon: drain.shell.Rect { left: icon.0, top: icon.1, right: icon.2, bottom: icon.3 }, work: drain.shell.Rect { left: work.0, top: work.1, right: work.2, bottom: work.3 }, scale, flip: 0.0 }
 }
 
 test "the panel stays next to the icon and whole on screen at 100, 125 and 150 %" {
