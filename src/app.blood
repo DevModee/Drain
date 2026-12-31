@@ -103,7 +103,7 @@ pub struct Card {
 @derive(Copy)
 pub struct Logo { pub big: ui.ImageId, pub small: ui.ImageId }
 
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.3.0"
 pub const REPO: str = "https://github.com/DevModee/Drain"
 pub const PAGE: u64 = 40
 /// Untouched for this long, something counts as old.
