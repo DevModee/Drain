@@ -228,6 +228,10 @@ priv fn compiled(name: str) -> bool {
     has_end(name, [".d", ".rlib", ".rmeta", ".exe", ".pdb", ".dll", ".lib", ".exp", ".o", ".obj", ".so", ".a", ".dylib", ".wasm", ".dwo", ".dwp", ".ll", ".s", ".bc", ".ilk", ".def"]) || crate_dir(name)
 }
 
+/// npm puts its commands in `.bin` as symbolic links, and pnpm links every package. Deleting the link
+/// leaves what it points to alone.
+pub fn Kind.allows_symlinks(k: Kind) -> bool { k is .NodeModules }
+
 /// Letters, digits and separators, like the names of Cargo packages.
 priv fn package_dir(name: str) -> bool {
     for i in 0..name.len() {
@@ -258,12 +262,15 @@ priv fn dotnet_obj(parts: Vec<str>, dir: bool) -> bool {
 /// Is this item one of those the tool creates in that place?
 /// `rel` is the path relative to the candidate folder.
 pub fn expected(kind: Kind, rel: str, dir: bool) -> bool {
-    let parts = rel.split("\\")
+    let parts = rel.split(drain.os.sep())
     let last = parts[parts.len() - 1].clone()
     // A repository inside is somebody's work.
     if last == ".git" { return false }
+    // Finder leaves it in any folder somebody opened.
+    if last == ".DS_Store" && !dir { return true }
     match kind {
-        .CargoDeps => parts.len() == 1 && !dir && compiled(last)
+        // On macOS the debug symbols of a program are a folder.
+        .CargoDeps => (parts.len() == 1 && !dir && compiled(last)) || ((dir || parts.len() > 1) && parts[0].ends_with(".dSYM") && crate_dir(strip_end(parts[0], ".dSYM").to_owned()))
         .CargoBuild => parts.len() > 1 || (dir && package_dir(last))
         .NextTurbopack => turbopack(parts, dir)
         .GradleWork => true
@@ -285,10 +292,10 @@ pub fn expected(kind: Kind, rel: str, dir: bool) -> bool {
 
 /// First-level package folder, with its scope if it has one: `react`, `@types/node`.
 priv fn package_of(rel: str) -> Option<str> {
-    let parts = rel.split("\\")
+    let parts = rel.split(drain.os.sep())
     if parts[0].starts_with(".") { return .None }
     if !parts[0].starts_with("@") { return .Some(parts[0].clone()) }
-    if parts.len() > 1 { .Some("${parts[0]}\\${parts[1]}") } else { .None }
+    if parts.len() > 1 { .Some(drain.os.join(parts[0], parts[1])) } else { .None }
 }
 
 /// Everything in `node_modules` is a package. A folder without `package.json` may have been left by a person.
@@ -299,7 +306,7 @@ pub fn only_packages(dirs: Vec<str>, files: (u64) -> Option<str>) -> bool {
         i += 1
         if package_of(rel) is .Some(p) {
             let rest = rel[p.len()..].clone()
-            if rest == "\\package.json" || rest.starts_with("\\node_modules\\") { let _ = known.insert(p) }
+            if rest == drain.os.native("/package.json") || rest.starts_with(drain.os.native("/node_modules/")) { let _ = known.insert(p) }
         }
     }
     for d in dirs { if package_of(d) is .Some(p) && !known.contains(p) { return false } }

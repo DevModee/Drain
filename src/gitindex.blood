@@ -20,9 +20,9 @@ pub fn tracked(dir: str) -> bool needs { drain.os.Files, std.sys.Fs } fails { Do
             let size = file_size(index) catch { drain.os.Fail { code } => { fail Doubt { why: "the Git index could not be read (error $code)" } } }
             if size > MAX_INDEX { fail Doubt { why: "the Git index is too large" } }
             let data = std.sys.Fs.read(index) catch { std.sys.IoError { .. } => { fail Doubt { why: "the Git index could not be read" } } }
-            let from = if up.ends_with("\\") { up.len() } else { up.len() + 1 }
+            let from = if up.ends_with(drain.os.sep()) { up.len() } else { up.len() + 1 }
             let rel = dir[from..].clone()
-            if contains(data, rel.replace("\\", "/"))? { return true }
+            if contains(data, rel.replace(drain.os.sep(), "/"))? { return true }
         }
         at = drain.os.parent(up)
     }
@@ -43,8 +43,8 @@ priv fn index_path(dir: str) -> Option<str> needs { drain.os.Files, std.sys.Fs }
     }
     defer drain.os.close(h)
     let info = drain.os.info(h) catch { drain.os.Fail { .. } => { fail Doubt { why: ".git could not be read" } } }
-    if info.is_dir() { return .Some("$dot\\index") }
-    if gitdir(dir) is .Some(target) { return .Some("$target\\index") }
+    if info.is_dir() { return .Some(drain.os.join(dot, "index")) }
+    if gitdir(dir) is .Some(target) { return .Some(drain.os.join(target, "index")) }
     fail Doubt { why: "the .git file is not understood" }
 }
 
@@ -54,20 +54,19 @@ pub fn gitdir(dir: str) -> Option<str> needs { drain.os.Files, std.sys.Fs } {
     if (file_size(file) catch { drain.os.Fail { .. } => 1_000_000 }) > 4096 { return .None }
     let text = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return .None } }
     if !text.starts_with("gitdir:") { return .None }
-    let target = text[7..].trim().replace("/", "\\")
+    let target = drain.os.native(text[7..].trim())
     if target.is_empty() { return .None }
-    let absolute = target.starts_with("\\\\") || (target.len() > 2 && target.byte(1) == ':')
-    .Some(if absolute { target } else { resolve_dots(drain.os.join(dir, target)) })
+    .Some(if drain.os.is_absolute(target) { target } else { resolve_dots(drain.os.join(dir, target)) })
 }
 
-/// Resolves `..` and `.` in the text: with the literal prefix Windows no longer does.
+/// Resolves `..` and `.` in the text: the bridge takes paths literally.
 priv fn resolve_dots(path: str) -> str {
     let out: Vec<str> = []
-    for part in path.split("\\") {
+    for part in path.split(drain.os.sep()) {
         if part == ".." { if out.len() > 1 { let _ = std.Vec.pop(mut out) ?? "" } }
         else if part != "." { out.push(part.clone()) }
     }
-    std.text.join(out, "\\")
+    std.text.join(out, drain.os.sep())
 }
 
 @derive(Copy)
