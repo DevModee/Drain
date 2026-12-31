@@ -84,7 +84,7 @@ assert props["Menu"] == "/MenuBar" and props["ToolTip"][2].startswith("Drain")
 
 menu = dbus.Interface(bus.get_object(items[0], "/MenuBar"), MENU)
 wait(lambda: False, 2)
-layout = menu.GetLayout(0, -1, [])[1]
+layout = menu.GetLayout(0, -1, dbus.Array([], signature="s"))[1]
 labels = {str(kid[1].get("label", "-")): int(kid[0]) for kid in layout[2]}
 print("menu:", labels)
 assert {"Open", "Settings", "Exit"} <= set(labels), "the menu lacks options"
