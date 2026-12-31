@@ -9,13 +9,14 @@ const MAX_DIRS: u64 = 3000
 
 const SYSTEM: i64 = 0x4
 
-/// Folders of Windows, of installed programs or of other users.
+/// Folders of the system, of installed programs or of other users.
 priv fn foreign(name: str) -> bool {
     if name.starts_with("$$") || name.starts_with(".") { return true }
     drain.rules.one_of(name, [
         "windows", "windows.old", "program files", "program files (x86)", "programdata", "users", "perflogs", "recovery", "system volume information"
         "msocache", "appdata", "onedrivetemp", "xboxgames", "steamlibrary", "windowsapps", "wpsystem"
-    ])
+    ]) || (std.os.target() is .MacOs && drain.rules.one_of(name, ["library", "applications", "movies", "music", "pictures", "public"]))
+        || (std.os.target() is .Linux && drain.rules.one_of(name, ["snap", "lost+found"]))
 }
 
 /// Files that only show up where somebody works. An installed program can bring
@@ -75,13 +76,35 @@ pub fn folders(bases: Vec<str>, cancel: std.sync.Atomic<u32>) -> Vec<str> needs 
     out
 }
 
-/// Discos locales donde Drain puede trabajar.
+/// Local drives where Drain can work, besides the one with the home folder.
 pub fn drives() -> Vec<str> needs { drain.os.Files } {
     let out: Vec<str> = []
+    if !(std.os.target() is .Windows) {
+        // Where the system mounts external disks: `/Volumes/Disk`, `/run/media/user/Disk`.
+        let mounts: Vec<str> = if std.os.target() is .MacOs { ["/Volumes"] } else { ["/mnt", "/media", "/run/media"] }
+        for base in mounts {
+            for i in list(base) {
+                let path = drain.os.join(base, i.name)
+                if i.is_symlink() { continue }
+                if mounted(path) { out.push(path); continue }
+                if base != "/Volumes" { for j in list(path) { let deep = drain.os.join(path, j.name); if !j.is_symlink() && mounted(deep) { out.push(deep) } } }
+            }
+        }
+        return out
+    }
     for d in ["C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"] {
         let root = "$d:\\"
-        let ok = try { drain.os.volume(root)?.local_ntfs } catch { drain.os.Fail { .. } => false }
+        let ok = try { drain.os.volume(root)?.usable } catch { drain.os.Fail { .. } => false }
         if ok { out.push(root) }
     }
     out
+}
+
+/// Is another local drive mounted right there?
+priv fn mounted(path: str) -> bool needs { drain.os.Files } {
+    try {
+        let v = drain.os.volume(path)?
+        let .Some(up) = drain.os.parent(path) else { return false }
+        v.usable && v.serial != drain.os.volume(up)?.serial
+    } catch { drain.os.Fail { .. } => false }
 }

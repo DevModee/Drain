@@ -8,7 +8,7 @@ const FILES: u64 = 1000
 const PASSES: u64 = 5
 /// Drain does not list leftovers under 16 KB. With this size, every folder of the tree has its row.
 const VISIBLE: u64 = 20_000
-const CRATE: str = "probe-02m2kwlge0wf9\\s-hpl67be6wl-1e4vx32-3ukhb8d54wsqndhyy0i80fk0r"
+const CRATE: str = "probe-02m2kwlge0wf9/s-hpl67be6wl-1e4vx32-3ukhb8d54wsqndhyy0i80fk0r"
 
 priv fn put(path: str, size: u64) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write(path, Vec.filled(size, 7))? }
 
@@ -16,29 +16,29 @@ priv fn put(path: str, size: u64) needs { std.sys.Fs } fails { std.sys.IoError }
 priv fn plant(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let trees: Vec<str> = []
     for p in 0..PROJECTS {
-        let at = "$root\\project-$p"
-        let deep = if p % 2 == 0 { "$at\\target\\debug\\incremental\\$CRATE" } else { "$at\\.next\\cache\\webpack\\client-development" }
+        let at = drain.os.native("$root/project-$p")
+        let deep = if p % 2 == 0 { drain.os.native("$at/target/debug/incremental/$CRATE") } else { drain.os.native("$at/.next/cache/webpack/client-development") }
         std.sys.Fs.make_dir_all(deep)?
         let own: u64 = 0
         if p % 2 == 0 {
-            put("$at\\Cargo.toml", 40)?
-            put("$at\\target\\CACHEDIR.TAG", 177)?
-            put("$at\\target\\.rustc_info.json", VISIBLE)?
-            trees.push("$at\\target")
+            put(drain.os.native("$at/Cargo.toml"), 40)?
+            put(drain.os.native("$at/target/CACHEDIR.TAG"), 177)?
+            put(drain.os.native("$at/target/.rustc_info.json"), VISIBLE)?
+            trees.push(drain.os.native("$at/target"))
             own = 3
         } else {
-            put("$at\\package.json", 80)?
-            put("$at\\next.config.mjs", 30)?
-            put("$at\\.next\\BUILD_ID", VISIBLE)?
-            trees.push("$at\\.next")
+            put(drain.os.native("$at/package.json"), 80)?
+            put(drain.os.native("$at/next.config.mjs"), 30)?
+            put(drain.os.native("$at/.next/BUILD_ID"), VISIBLE)?
+            trees.push(drain.os.native("$at/.next"))
             own = 3
         }
         let made = own
         while made < FILES {
-            let dir = "$deep\\c${made / 100}"
+            let dir = drain.os.native("$deep/c${made / 100}")
             std.sys.Fs.make_dir_all(dir)?
             while made < FILES {
-                put("$dir\\f$made.bin", 200 + (made * 37 + p * 101) % 9000)?
+                put(drain.os.native("$dir/f$made.bin"), 200 + (made * 37 + p * 101) % 9000)?
                 made += 1
                 if made % 100 == 0 { break }
             }
@@ -47,11 +47,11 @@ priv fn plant(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoErro
     trees
 }
 
-/// Files and bytes of a folder, asking Windows about each file.
+/// Files and bytes of a folder, asking the system about each file.
 priv fn sum(dir: str) -> (u64, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
     let (files, bytes): (u64, u64) = (0, 0)
     for e in std.sys.Fs.list(dir)? {
-        let path = "$dir\\${e.name}"
+        let path = drain.os.native("$dir/${e.name}")
         if e.kind == .Dir {
             let (f, b) = sum(path)?
             files += f
@@ -67,18 +67,18 @@ priv fn sum(dir: str) -> (u64, u64) needs { std.sys.Fs } fails { std.sys.IoError
 /// Ten changes: four files grow, three appear and three disappear. Returns the difference in bytes.
 priv fn change(root: str, pass: u64) -> i64 needs { std.sys.Fs } fails { std.sys.IoError } {
     let delta: i64 = 0
-    let deep = "$root\\project-0\\target\\debug\\incremental\\$CRATE"
-    let web = "$root\\project-1\\.next\\cache\\webpack\\client-development"
+    let deep = drain.os.native("$root/project-0/target/debug/incremental/$CRATE")
+    let web = drain.os.native("$root/project-1/.next/cache/webpack/client-development")
     for i in 0..4u64 {
-        let path = "$deep\\c2\\f${200 + pass * 10 + i}.bin"
+        let path = drain.os.native("$deep/c2/f${200 + pass * 10 + i}.bin")
         let was = std.sys.Fs.stat(path)?.len
         put(path, was + 50_000)?
         delta += 50_000
     }
     for i in 0..3u64 {
-        put("$web\\nuevo-$pass-$i.bin", 12_345)?
+        put(drain.os.native("$web/nuevo-$pass-$i.bin"), 12_345)?
         delta += 12_345
-        let path = "$web\\c3\\f${300 + pass * 10 + i}.bin"
+        let path = drain.os.native("$web/c3/f${300 + pass * 10 + i}.bin")
         delta = delta - std.sys.Fs.stat(path)?.len.to_i64()
         std.sys.Fs.remove(path)?
     }
@@ -96,9 +96,9 @@ priv fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_0
 priv fn ms(ns: u64) -> str { "${ns / 1_000_000}.${ns / 100_000 % 10} ms" }
 
 priv fn measure(root: str) needs { drain.os.Files, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { std.sys.IoError, drain.store.Problem } {
-    let dev = "$root\\dev"
+    let dev = drain.os.native("$root/dev")
     let trees = plant(dev)?
-    let g = drain.engine.open(drain.engine.Config { data: "$root\\data", quiet_ms: 0, drives: false })?
+    let g = drain.engine.open(drain.engine.Config { data: drain.os.native("$root/data"), quiet_ms: 0, drives: false })?
     g.add_root(dev, .Folder)?
     let cancel = std.sync.Atomic.new(0u32)
     let times: Vec<u64> = []
@@ -125,7 +125,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let args = std.os.args()
         if args.len() != 1 { std.sys.Stdio.eprintln("Usage: drain-bench FOLDER"); return 2 }
-        let root = "${args[0]}\\drain-bench-${now()}"
+        let root = drain.os.native("${args[0]}/drain-bench-${now()}")
         let code: u8 = 0
         measure(root) catch {
             drain.store.Problem { why } => { std.sys.Stdio.eprintln(why); code = 1 }

@@ -120,7 +120,7 @@ fn reviewable(entries: Vec<drain.scan.Entry>) -> u64 {
 }
 
 priv fn random_id() -> str needs { std.sys.Random } fails { drain.store.Problem } {
-    let b = std.sys.Random.bytes(16) catch { _ => { fail drain.store.Problem { why: "Windows could not create an identifier." } } }
+    let b = std.sys.Random.bytes(16) catch { _ => { fail drain.store.Problem { why: "The system could not create an identifier." } } }
     std.enc.hex_32(std.crypto.sha256(b))[0..32].clone()
 }
 
@@ -145,8 +145,8 @@ priv fn real_path(path: str, access: drain.os.Access) -> str needs { drain.os.Fi
 
 priv fn Engine.scope(g: Engine) -> str {
     let parts: Vec<str> = []
-    for r in g.store.state.roots { parts.push("${r.kind}|${std.text.lower(r.path)}|${r.volume}|${r.file_id}") }
-    for x in g.store.state.exclusions { parts.push("x|${std.text.lower(x.path)}") }
+    for r in g.store.state.roots { parts.push("${r.kind}|${drain.os.fold(r.path)}|${r.volume}|${r.file_id}") }
+    for x in g.store.state.exclusions { parts.push("x|${drain.os.fold(x.path)}") }
     parts.sort()
     let all = "${drain.scan.DETECTOR_VERSION}"
     for p in parts { all.push("\n$p") }
@@ -169,8 +169,8 @@ priv fn look(path: str) -> Folder needs { drain.os.Files } fails { drain.os.Fail
 pub fn Engine.add_root(mut g: Engine, path: str, kind: drain.rules.RootKind, alias: str = "", auto: bool = false) needs { drain.os.Files } fails { drain.store.Problem } {
     let f = look(path) catch { f => { fail drain.store.Problem { why: "Could not open that folder (${f.text()})." } } }
     if f.link { no("Choose a real folder, not a link.")? }
-    if f.path.starts_with("\\\\") { no("Network drives are not supported.")? }
-    for a in g.config.system { if drain.os.within(f.path, a) { no("That folder belongs to Windows.")? } }
+    if network(f.path) { no("Network drives are not supported.")? }
+    for a in g.config.system { if drain.os.within(f.path, a) { no("That folder belongs to the system.")? } }
     if drain.os.within(f.path, g.config.data) { no("That folder belongs to Drain.")? }
     if !kind.looks_right(f.names) { no("That folder does not look like ${kind.label()}.")? }
     for r in g.store.state.roots { if r.volume == f.volume && r.file_id == f.id { no("That folder is already on the list.")? } }
@@ -178,6 +178,11 @@ pub fn Engine.add_root(mut g: Engine, path: str, kind: drain.rules.RootKind, ali
     g.store.state.roots.push(drain.scan.Root { id, path: f.path.clone(), kind, alias: clean_alias(alias), volume: f.volume, file_id: f.id, auto })
     g.store.state.hidden.retain({ h => !drain.os.same(h, f.path) })
     g.store.save()?
+}
+
+priv fn network(path: str) -> bool needs { drain.os.Files } {
+    if std.os.target() is .Windows { return path.starts_with("\\\\") }
+    try { !drain.os.volume(path)?.usable } catch { drain.os.Fail { .. } => true }
 }
 
 fn clean_alias(alias: str) -> str {
@@ -235,25 +240,34 @@ pub fn Engine.dismiss_notice(mut g: Engine) { g.notice = "" }
 priv fn Engine.known(g: Engine) -> Vec<Known> needs { drain.os.Files } {
     let out: Vec<Known> = []
     let home = g.config.home.clone()
+    let windows = std.os.target() is .Windows
     if !home.is_empty() {
-        out.push(Known { kind: .T3, alias: "", path: "$home\\.t3\\worktrees" })
-        out.push(Known { kind: .Claude, alias: "", path: "$home\\.claude" })
-        out.push(Known { kind: .Codex, alias: "", path: "$home\\.codex" })
-        let base = "$home\\.t3\\userdata\\providers"
+        out.push(Known { kind: .T3, alias: "", path: at(home, ".t3/worktrees") })
+        out.push(Known { kind: .Claude, alias: "", path: at(home, ".claude") })
+        out.push(Known { kind: .Codex, alias: "", path: at(home, ".codex") })
+        if !windows {
+            out.push(Known { kind: .Npm, alias: "", path: at(home, ".npm") })
+            out.push(Known { kind: .Pnpm, alias: "", path: at(home, if std.os.target() is .MacOs { "Library/pnpm/store" } else { ".local/share/pnpm/store" }) })
+        }
+        let base = at(home, ".t3/userdata/providers")
         let names = try { look(base)?.names } catch { drain.os.Fail { .. } => [] }
         for n in names {
-            out.push(Known { kind: .Claude, alias: "Claude Code in T3 Code", path: "$base\\$n\\claude" })
-            out.push(Known { kind: .Codex, alias: "Codex in T3 Code", path: "$base\\$n\\codex" })
+            out.push(Known { kind: .Claude, alias: "Claude Code in T3 Code", path: at(base, "$n/claude") })
+            out.push(Known { kind: .Codex, alias: "Codex in T3 Code", path: at(base, "$n/codex") })
         }
     }
     if !g.config.local.is_empty() {
-        out.push(Known { kind: .Npm, alias: "", path: "${g.config.local}\\npm-cache" })
-        out.push(Known { kind: .Pnpm, alias: "", path: "${g.config.local}\\pnpm\\store" })
-        out.push(Known { kind: .Pip, alias: "", path: "${g.config.local}\\pip\\Cache" })
+        if windows {
+            out.push(Known { kind: .Npm, alias: "", path: at(g.config.local, "npm-cache") })
+            out.push(Known { kind: .Pnpm, alias: "", path: at(g.config.local, "pnpm/store") })
+        }
+        out.push(Known { kind: .Pip, alias: "", path: at(g.config.local, if windows { "pip/Cache" } else { "pip" }) })
     }
-    if !g.config.roaming.is_empty() { out.push(Known { kind: .Npm, alias: "", path: "${g.config.roaming}\\npm-cache" }) }
+    if !g.config.roaming.is_empty() { out.push(Known { kind: .Npm, alias: "", path: at(g.config.roaming, "npm-cache") }) }
     out
 }
+
+priv fn at(dir: str, rest: str) -> str { drain.os.join(dir, drain.os.native(rest)) }
 
 priv fn Engine.hides(g: Engine, path: str) -> bool {
     for h in g.store.state.hidden { if drain.os.same(h, path) { return true } }
@@ -366,14 +380,22 @@ priv fn Engine.root(g: Engine, id: u64) -> Option<drain.scan.Root> {
     .None
 }
 
+/// `C:`, or where the drive is mounted.
+priv fn drive_name(path: str) -> str needs { drain.os.Files } {
+    if std.os.target() is .Windows { return std.text.ascii_upper_str(path[0..2].clone()) }
+    let root = try { drain.os.volume(path)?.root } catch { drain.os.Fail { .. } => "/" }
+    // macOS keeps the user files in a volume of its own that nobody calls by that name.
+    if root == "/System/Volumes/Data" { "/" } else { root }
+}
+
 /// Drives where something was measured, with their space right now.
 priv fn Engine.drives(g: Engine) -> Vec<Drive> needs { drain.os.Files } {
     let out: Vec<Drive> = []
     for r in g.store.state.roots {
-        let name = std.text.ascii_upper_str(r.path[0..2].clone())
+        let name = drive_name(r.path)
         let known = for d in out { if d.name == name { break true } } else { false }
         if known { continue }
-        if drain.os.space("$name\\") is .Some((free, total)) { out.push(Drive { name, free, total }) }
+        if drain.os.space(if std.os.target() is .Windows { "$name\\" } else { name.clone() }) is .Some((free, total)) { out.push(Drive { name, free, total }) }
     }
     out.sort_by { a, b => std.text.cmp(a.name, b.name) }
     out
