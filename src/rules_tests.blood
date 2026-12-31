@@ -1,0 +1,63 @@
+namespace drain.rules.tests
+
+const SESSION: str = "s-hpl67be6wl-1e4vx32-3ukhb8d54wsqndhyy0i80fk0r"
+
+priv fn cargo(rel: str, dir: bool) -> bool { drain.rules.expected(.CargoIncremental, rel, dir) }
+priv fn webpack(rel: str, dir: bool) -> bool { drain.rules.expected(.NextWebpack, rel, dir) }
+
+test "acepta lo que crea rustc" {
+    let c = "probe-02m2kwlge0wf9"
+    assert cargo(c, true)
+    assert cargo("$c\\$SESSION", true)
+    assert cargo("$c\\s-hpl67be6wl-1e4vx32-working", true)
+    assert cargo("$c\\s-hpl67be6wl-1e4vx32.lock", false)
+    assert cargo("$c\\$SESSION\\dep-graph.bin", false)
+    assert cargo("$c\\$SESSION\\37jrxy3el2er7vj6ccdtmnhv6.o", false)
+}
+
+test "rechaza lo que podría haber dejado una persona" {
+    let c = "probe-02m2kwlge0wf9"
+    assert !cargo("notas.txt", false)
+    assert !cargo("mis documentos", true)
+    assert !cargo("-02m2kwlge0wf9", true)
+    // Un nombre así puede parecer un crate. Lo que tenga adentro igual tiene que ser una sesión.
+    assert !cargo("mis-documentos\\tesis.docx", false)
+    assert !cargo("$c\\copia", true)
+    assert !cargo("$c\\$SESSION\\tesis.docx", false)
+    assert !cargo("$c\\$SESSION\\datos.bin", false)
+    assert !cargo("$c\\$SESSION\\sub", true)
+    assert !cargo("$c\\$SESSION\\sub\\a.o", false)
+}
+
+test "estructura de webpack" {
+    assert webpack("client-development", true)
+    assert webpack("edge-server-production", true)
+    assert webpack("client-development-fallback", true)
+    assert webpack("client-development\\12.pack.gz", false)
+    assert webpack("client-development\\index.pack.gz.old", false)
+    assert webpack("client-development\\3.pack_", false)
+    assert !webpack("client-development\\foto.png", false)
+    assert !webpack("fetch-cache", true)
+}
+
+test "solo dos tipos se mueven" {
+    let k: drain.rules.Kind = .CargoIncremental
+    let w: drain.rules.Kind = .NextWebpack
+    assert k.movable() && w.movable()
+    let rest: Vec<drain.rules.Kind> = [.CargoOutput, .CargoOther, .NextData, .NodeModules, .AgentSessions, .WorktreeCopy, .BloodOutput, .BloodStore, .BloodToolchain]
+    for x in rest { assert !x.movable() }
+}
+
+test "un perfil de agente protege lo que no conoce" {
+    assert drain.rules.agent_child(.Claude, "projects") == .AgentSessions
+    assert drain.rules.agent_child(.Claude, "algo-nuevo") == .AgentOther
+    assert drain.rules.agent_child(.Codex, "auth.json") == .AgentOther
+    assert drain.rules.agent_child(.Codex, "Log") == .AgentLogs
+}
+
+test "json de los tipos" {
+    let k: drain.rules.Kind = .NextData
+    assert std.json.encode(k) == "\"NextData\""
+    let back: drain.rules.Kind = std.json.decode<drain.rules.Kind>("\"NextData\"")?
+    assert back == k
+}

@@ -1,0 +1,219 @@
+/// Qué reconoce Drain, cómo lo explica y qué estructura exige antes de permitir un movimiento.
+namespace drain.rules
+
+@derive(Copy, Eq, Ord, Show, Hash, std.Json)
+pub enum Category { Builds, Agents, Deps }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Safety { Regenerable, Review, Protected }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum RootKind { Folder, T3, Claude, Codex, Npm, Pnpm, Pip }
+
+@derive(Copy, Eq, Ord, Show, Hash, std.Json)
+pub enum Kind {
+    CargoIncremental
+    CargoOutput
+    CargoOther
+    NextWebpack
+    NextCompiler
+    NextData
+    NextOutput
+    GradleBuild
+    GradleCache
+    DotnetOutput
+    BloodOutput
+    BloodStore
+    BloodToolchain
+    NodeModules
+    PythonVenv
+    NpmCache
+    PnpmStore
+    PipCache
+    AgentCache
+    AgentLogs
+    AgentSessions
+    AgentOther
+    WorktreeCopy
+}
+
+@derive(Copy)
+pub struct Facts {
+    pub category: Category
+    pub safety: Safety
+    pub tool: view str
+    pub title: view str
+    pub reason: view str
+    pub cost: view str
+}
+
+priv fn facts(category: Category, safety: Safety, tool: str, title: str, reason: str, cost: str) -> Facts {
+    Facts { category, safety, tool, title, reason, cost }
+}
+
+pub fn Kind.facts(k: Kind) -> Facts {
+    match k {
+        .CargoIncremental => facts(.Builds, .Regenerable, "Rust", "Caché incremental de Cargo", "Cargo puede regenerarla.", "La próxima compilación tardará más.")
+        .CargoOutput => facts(.Builds, .Review, "Rust", "Salida de compilación de Cargo", "Mezcla dependencias compiladas con ejecutables que quizá uses.", "Habría que recompilar todas las dependencias.")
+        .CargoOther => facts(.Builds, .Review, "Rust", "Otros archivos de target", "Puede incluir documentación, paquetes o archivos propios.", "Depende de qué haya adentro.")
+        .NextWebpack => facts(.Builds, .Regenerable, "Next.js", "Caché de webpack de Next.js", "Next.js puede regenerarla.", "El próximo build o arranque de desarrollo tardará más.")
+        .NextCompiler => facts(.Builds, .Review, "Next.js", "Caché de compilación de Next.js", "Drain todavía no tiene una regla validada para este formato.", "El próximo build tardará más.")
+        .NextData => facts(.Builds, .Protected, "Next.js", "Caché de datos de la aplicación", "Guarda respuestas o imágenes de la aplicación, no compilación.", "Se perderían datos que la aplicación ya había obtenido.")
+        .NextOutput => facts(.Builds, .Review, "Next.js", "Salida de Next.js", "Es el build que usa next start.", "Habría que volver a compilar antes de iniciar la aplicación.")
+        .GradleBuild => facts(.Builds, .Review, "Gradle", "Salida de Gradle", "Puede incluir APK o informes que quieras conservar.", "Gradle tendría que compilar el módulo de nuevo.")
+        .GradleCache => facts(.Builds, .Review, "Gradle", "Caché de proyecto de Gradle", "Gradle la usa para saltear tareas ya hechas.", "La próxima compilación tardará más.")
+        .DotnetOutput => facts(.Builds, .Review, ".NET", "Salida de .NET", "Puede incluir ejecutables o publicaciones que uses.", "Habría que restaurar y compilar de nuevo.")
+        .BloodOutput => facts(.Builds, .Protected, "Blood", "Ejecutables de Blood", "Son programas que quizá uses o distribuyas.", "Habría que volver a compilar el proyecto.")
+        .BloodStore => facts(.Builds, .Protected, "Blood", "Almacén de Blood", "Lo comparten todos tus proyectos: tiene paquetes y objetos compilados.", "Habría que descargar los paquetes y recompilar todo.")
+        .BloodToolchain => facts(.Builds, .Protected, "Blood", "Compilador de Blood", "Es la instalación del compilador.", "Habría que instalarlo de nuevo.")
+        .NodeModules => facts(.Deps, .Review, "Node.js", "Dependencias instaladas", "Puede haber paquetes compartidos o modificados a mano.", "Habría que descargarlas otra vez. Sin conexión no se puede.")
+        .PythonVenv => facts(.Deps, .Review, "Python", "Entorno virtual de Python", "Puede tener paquetes instalados a mano.", "Habría que recrear el entorno y descargar los paquetes.")
+        .NpmCache => facts(.Deps, .Review, "npm", "Caché de npm", "La comparten todos tus proyectos.", "Las próximas instalaciones descargarán de nuevo. Sin conexión, conviene conservarla.")
+        .PnpmStore => facts(.Deps, .Review, "pnpm", "Almacén de pnpm", "Tus proyectos enlazan archivos de acá. El tamaño puede estar compartido.", "Las próximas instalaciones descargarán de nuevo.")
+        .PipCache => facts(.Deps, .Review, "pip", "Caché de pip", "La comparten todos tus entornos.", "Las próximas instalaciones descargarán de nuevo.")
+        .AgentCache => facts(.Agents, .Review, "", "Cachés y temporales", "El agente puede estar usándolos.", "El agente los volvería a crear si los necesita.")
+        .AgentLogs => facts(.Agents, .Review, "", "Registros", "Sirven para revisar fallas anteriores.", "Se perdería el detalle de ejecuciones pasadas.")
+        .AgentSessions => facts(.Agents, .Protected, "", "Sesiones e historial", "Son tus conversaciones. Drain solo mide el tamaño.", "No se pueden regenerar.")
+        .AgentOther => facts(.Agents, .Protected, "", "Resto del perfil", "Incluye configuración, credenciales o bases de datos.", "No se puede regenerar.")
+        .WorktreeCopy => facts(.Agents, .Protected, "", "Copia de trabajo", "Puede tener cambios sin guardar en Git.", "Podrías perder trabajo.")
+    }
+}
+
+/// Solo estos tipos tienen una regla de estructura y el circuito reversible completo.
+pub fn Kind.movable(k: Kind) -> bool { k is .CargoIncremental | .NextWebpack }
+
+pub fn RootKind.label(k: RootKind) -> view str {
+    match k {
+        .Folder => "Proyectos"
+        .T3 => "T3 Code"
+        .Claude => "Claude Code"
+        .Codex => "Codex"
+        .Npm => "npm"
+        .Pnpm => "pnpm"
+        .Pip => "pip"
+    }
+}
+
+pub fn one_of(name: str, list: [view str]) -> bool {
+    for x in list { if x == name { return true } }
+    false
+}
+
+/// ¿Los nombres que hay adentro alcanzan para aceptar la carpeta como ese origen?
+pub fn RootKind.looks_right(k: RootKind, names: Vec<str>) -> bool {
+    if k is .Folder | .T3 { return true }
+    for raw in names {
+        let n = std.text.lower(raw)
+        let ok = match k {
+            .Claude => one_of(n, ["projects", "settings.json", "history.jsonl"])
+            .Codex => one_of(n, ["sessions", "config.toml", "archived_sessions"])
+            .Npm => n == "_cacache"
+            .Pnpm => version_dir(n)
+            .Pip => one_of(n, ["http", "http-v2", "wheels", "selfcheck"])
+            _ => false
+        }
+        if ok { return true }
+    }
+    false
+}
+
+priv fn digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    true
+}
+
+priv fn version_dir(name: str) -> bool { name.starts_with("v") && digits(name[1..]) }
+
+/// Qué es cada carpeta o archivo directo de un perfil de agente. Lo desconocido queda protegido.
+pub fn agent_child(kind: RootKind, name: str) -> Kind {
+    let n = std.text.lower(name)
+    if kind is .Claude {
+        if one_of(n, ["projects", "file-history", "todos", "tasks", "sessions", "plans", "history.jsonl"]) { return .AgentSessions }
+        if one_of(n, ["cache", "paste-cache", "image-cache", "statsig", "shell-snapshots", "tmp"]) { return .AgentCache }
+        if one_of(n, ["debug", "logs", "telemetry"]) { return .AgentLogs }
+        return .AgentOther
+    }
+    if one_of(n, ["sessions", "archived_sessions", "history.jsonl"]) { return .AgentSessions }
+    if one_of(n, ["cache", "tmp", ".tmp"]) { return .AgentCache }
+    if one_of(n, ["log", "logs"]) { return .AgentLogs }
+    .AgentOther
+}
+
+priv fn lower_alnum(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) { return false }
+    }
+    true
+}
+
+/// `nombre_crate-hash`, como los crea rustc.
+priv fn crate_dir(name: str) -> bool {
+    let at = name.len()
+    while at > 0 && name.byte(at - 1) != '-' { at -= 1 }
+    if at < 2 { return false }
+    if name.len() - at < 8 || !lower_alnum(name[at..]) { return false }
+    for i in 0..at - 1 {
+        let c = name.byte(i)
+        // Los bytes altos son letras fuera de ASCII, que rustc también admite.
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 128) { return false }
+    }
+    true
+}
+
+priv fn session_parts(name: str, count: u64) -> bool {
+    let parts = name.split("-")
+    if parts.len() != count || parts[0] != "s" { return false }
+    for i in 1..count { if !lower_alnum(parts[i]) { return false } }
+    true
+}
+
+priv fn strip_end(s: str, end: str) -> view str { if s.ends_with(end) { s[0..s.len() - end.len()] } else { s } }
+
+priv fn session_file(name: str) -> bool {
+    if one_of(name, ["dep-graph.bin", "dep-graph.part.bin", "query-cache.bin", "work-products.bin"]) { return true }
+    let at = name.len()
+    while at > 0 && name.byte(at - 1) != '.' { at -= 1 }
+    if at < 2 || !one_of(name[at..], ["o", "bc", "dwo", "rmeta", "ll", "s", "obj"]) { return false }
+    for i in 0..at - 1 {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') { return false }
+    }
+    true
+}
+
+priv fn webpack_dir(name: str) -> bool {
+    one_of(strip_end(name, "-fallback"), [
+        "client-development", "client-production",
+        "server-development", "server-production",
+        "edge-server-development", "edge-server-production"
+    ])
+}
+
+priv fn webpack_file(name: str) -> bool {
+    let stem = strip_end(strip_end(name, ".old"), "_")
+    let pack = strip_end(stem, ".gz")
+    if !pack.ends_with(".pack") { return false }
+    let n = strip_end(pack, ".pack")
+    n == "index" || digits(n)
+}
+
+/// ¿Este elemento es uno de los que la herramienta crea en ese lugar?
+/// `rel` es la ruta relativa a la carpeta candidata.
+pub fn expected(kind: Kind, rel: str, dir: bool) -> bool {
+    let parts = rel.split("\\")
+    let last = parts[parts.len() - 1].clone()
+    match kind {
+        .CargoIncremental => {
+            if parts.len() == 1 { dir && crate_dir(last) }
+            else if parts.len() == 2 { if dir { session_parts(last, 4) } else { last.ends_with(".lock") && session_parts(strip_end(last, ".lock").to_owned(), 3) } }
+            else { parts.len() == 3 && !dir && session_file(last) }
+        }
+        .NextWebpack => {
+            if parts.len() == 1 { dir && webpack_dir(last) } else { parts.len() == 2 && !dir && webpack_file(last) }
+        }
+        _ => false
+    }
+}
