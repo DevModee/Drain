@@ -5,68 +5,72 @@
   </picture>
 </p>
 
-Drain is a Windows tray app that shows how much disk your builds, coding agents and dependencies use, what grew since last time, and lets you undo every cleanup.
+Drain is a Windows tray app that finds the build caches and dependencies your projects left on every drive, and lets you pick what to clean.
 
 [![Written in Blood](https://img.shields.io/badge/Written_in-Blood-a31d32?style=flat-square)](src/main.blood)
 
 <p align="center">
-  <img src="docs/img/panel.png" width="264" alt="Summary panel with 8.3 GB to review in three groups">
-  <img src="docs/img/detail.png" width="264" alt="A Cargo incremental cache with its evidence, risk and path">
-  <img src="docs/img/quarantine.png" width="264" alt="Two folders in quarantine, each with a restore button">
+  <img src="docs/img/panel.png" width="264" alt="List of projects with their logos and sizes, two of them selected">
+  <img src="docs/img/review.png" width="264" alt="Review with 1.4 GB in 4 folders, what happens afterwards and each path">
+  <img src="docs/img/quarantine.png" width="264" alt="Four folders in quarantine, each with a restore button">
 </p>
 
-<p align="center"><sub>Real captures of version 0.1.0 on a made-up profile from <code>tools/demo.ps1</code>. The interface is in Spanish.</sub></p>
+<p align="center"><sub>Real captures of version 0.2.0 on a made-up profile from <code>tools/demo.ps1</code>.</sub></p>
 
 ## What it does
 
-You choose the folders. Drain measures them and sorts what it finds into builds, agents and dependencies. It recognizes Cargo, Next.js, Gradle, .NET, Blood, `node_modules`, Python environments, the npm, pnpm and pip caches, T3 Code worktrees, and the Claude Code and Codex profiles.
+Open it and it finds your projects on every local drive. You get one list, largest first, with nothing selected. Filter it by drive or tool, or select in one click everything untouched for 30 days.
 
-A folder named `build` or `cache` proves nothing on its own. Drain looks for the project next to it and shows that evidence, the risk and the cost of rebuilding.
+| Tool | Offered for cleaning |
+| --- | --- |
+| Rust | `incremental`, `deps` and `build` inside `target`. The executables stay. |
+| Next.js | The webpack and Turbopack caches |
+| Node.js | `node_modules` with a `package.json` and a lockfile next to it, from npm, pnpm, Yarn or Bun |
+| npm | Downloaded packages |
+| Gradle | `build\intermediates` and the project `.gradle`. The APKs stay. |
+| .NET | `obj` |
 
-In this version, two kinds of folder can be cleaned:
+Everything else is only measured: executables, build outputs, Python environments, the pnpm and pip caches, agent worktrees, and the Claude Code and Codex profiles. Drain compares scans too, so you can see what grew.
 
-- Cargo's `incremental` cache.
-- The webpack cache of Next.js.
+A folder named `build` or `cache` proves nothing on its own. Drain looks for the project next to it and shows that evidence. A folder is blocked when it holds a file the tool does not create, something tracked by Git, a link, or changes from the last ten minutes.
 
-Everything else is only measured. Even those two are blocked when they contain a file Drain does not expect, something tracked by Git, a link, or changes from the last ten minutes.
+## Cleaning can be undone
 
-## Cleaning is a move
+Cleaning moves the folders to a quarantine on the same drive. From there you either restore them or delete them for good to free the space, which asks for its own confirmation. Restoring works after a restart and never overwrites a folder that came back. Drain never empties the quarantine for you.
 
-Cleaning moves the folder to a quarantine on the same disk. It takes no space off the disk until you empty the quarantine, so the panel shows both numbers apart. Restoring works after a restart and never overwrites a folder that came back. Emptying is permanent, covers only what you pick, and asks for its own confirmation. Drain never empties it for you.
-
-Every move checks the folder again by handle, right before acting: same volume, same file ID, and the same names, sizes and dates as in the scan. A record is written before and after, so an interrupted operation is settled on the next start.
+Every move checks the folder again by handle, right before acting: same volume, same file ID, and the same files as in the review. A record is written before and after, so an interrupted operation is settled on the next start.
 
 ## Run it
 
-[Build](#build-and-test) `drain.exe` and open it. It needs Windows 11 x64 and nothing else. There is no installer and no network access.
+[Build](#build-and-test) `drain.exe` and open it. It needs Windows 11 x64 and nothing else. There is no installer, and Drain makes no network requests. The interface is in English, with Spanish in Settings.
 
-The [guide](docs/GUIA.md) (in Spanish) covers exclusions, restoring, uninstalling and the current limits. To try Drain without pointing it at real folders:
+The [guide](docs/GUIDE.md) covers the quarantine, hiding folders, uninstalling and the current limits. It is also available [in Spanish](docs/GUIA.md). To try Drain without pointing it at real folders:
 
 ```powershell
 .\tools\demo.ps1 -Root D:\drain-demo
-.\drain.exe --data D:\drain-demo\datos --home D:\drain-demo\casa
+.\drain.exe --data D:\drain-demo\data --home D:\drain-demo\home
 ```
 
-The made-up profile reserves about 6 GB. `-Scale 0.1` makes it a tenth of that.
+The made-up profile takes about 7 GB. `-Scale 0.1` makes it a tenth of that.
 
 ## Results
 
 | | Result | Target |
 | --- | --- | --- |
-| Executable | 2.9 MB | under 10 MB |
+| Executable | 3.0 MB | under 10 MB |
 | Memory in the tray, panel never opened | 1.8 MB (7.0 MB committed) | under 15 MB |
-| Memory in the tray, after using the panel | 1.2 MB (15.3 MB committed) | under 15 MB |
+| Memory in the tray, after using the panel | 1.7 MB (16.6 MB committed) | under 15 MB |
 | Idle CPU, before and after using the panel | 0.00 % and 0.00 % | under 0.1 % |
 | Idle CPU with the panel open | 0.01 % | under 0.1 % |
-| First opening | 89 ms | |
-| Reopening within 30 seconds, median of 10 | 2.7 ms (2.6 to 3.4) | under 100 ms |
-| Reopening after that, median of 5 | 70 ms (65 to 71) | under 100 ms |
-| First scan of 10,000 files | 288 ms | |
-| Later scans with 10 changes, median of 5 | 242 ms (232 to 247) | under 1 s |
+| First opening | 95 ms | |
+| Reopening within 30 seconds, median of 10 | 2.7 ms (2.6 to 3.0) | under 100 ms |
+| Reopening after that, median of 5 | 83 ms (80 to 83) | under 100 ms |
+| First scan of 10,000 files | 320 ms | |
+| Later scans with 10 changes, median of 5 | 272 ms (270 to 278) | under 1 s |
 
-The panel stays ready for 30 seconds after it closes and uses 80 MB while open or ready. Then the window and its graphics memory are released.
+The panel stays ready for 30 seconds after it closes and uses 82 MB while open or ready. Then the window and its graphics memory are released.
 
-Measured on 31 December 2026 with the release build of 0.1.0 and Blood 0.0.28. Ryzen 5 5600G (12 threads), 16 GB, integrated Radeon with driver 31.0.21925.1001, Windows 11 build 26200, SATA SSD.
+Measured on 31 December 2026 with the release build of 0.2.0 and Blood 0.0.28. Ryzen 5 5600G (12 threads), 16 GB, integrated Radeon with driver 31.0.21925.1001, Windows 11 build 26200, SATA SSD.
 
 - Memory is the private working set after 60 seconds of rest. Drain hands unused pages back to Windows when the panel closes, so the private committed figure is listed too.
 - Idle CPU is process time over 60 seconds, divided by all 12 threads.
@@ -109,4 +113,8 @@ blood build drain.main -o dist-release/drain.exe
 
 `tools/release.ps1` runs all of them and writes the version and SHA-256 files. Its executable runs on any Windows 11 PC: it sets `BLOOD_CPU=generic`, since Blood targets AVX2 by default, and links in the Visual C++ runtime. A plain `blood build` needs both on the PC that runs it.
 
-The tests create their own folders and never read your profile. One of them moves a folder between disks and only covers that case when `DRAIN_PRUEBA_OTRO_DISCO` names an empty folder on a second disk.
+The tests create their own folders and never read your profile. One of them moves a folder between disks and only covers that case when `DRAIN_TEST_OTHER_DRIVE` names an empty folder on a second disk.
+
+## Logos
+
+The logos name the tools Drain recognizes. Their shapes come from [Simple Icons](https://simpleicons.org) (CC0) and the Blood repository. Each one is a trademark of its owner, and none of them endorses Drain.

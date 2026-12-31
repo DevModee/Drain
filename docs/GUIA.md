@@ -1,54 +1,65 @@
 # Guía de Drain
 
-Drain corre en Windows 11 x64. Es un solo ejecutable, funciona sin conexión y no pide permisos de administrador.
+Drain corre en Windows 11 x64. Es un solo ejecutable, funciona sin conexión y no pide permisos de administrador. [English guide](GUIDE.md).
 
 ## Abrir
 
-1. Copiá `drain.exe` a una carpeta fija y abrilo.
-2. Elegí las carpetas que querés medir. Las sugeridas vienen sin marcar.
-3. Tocá «Analizar ahora».
+Copiá `drain.exe` a una carpeta fija y abrilo. La primera vez busca proyectos en todos los discos locales y los mide. Puede tardar unos minutos: podés cerrar el panel, y Drain te avisa desde la bandeja cuando termina.
 
-Drain queda en la bandeja. Si no ves el icono, está en la flecha de iconos ocultos.
+Drain abre en inglés. Para verlo en español, entrá a Settings (el engranaje) y elegí Español.
+
+Si no ves el icono, está en la flecha de iconos ocultos.
 
 - Clic: abre o cierra el panel.
-- Clic derecho: analizar, ajustes y salir.
-- F5: analizar otra vez.
+- Clic derecho: buscar, ajustes y salir.
+- F5: medir otra vez.
 - Escape: volver un paso o cerrar el panel.
 
 El ejecutable no está firmado. Si lo bajaste de internet, SmartScreen puede avisarte. Compará su SHA-256 con el de `SHA256SUMS.txt`.
 
-## Qué significa cada resultado
+## Elegir qué limpiar
 
-- **Regenerable:** la herramienta lo vuelve a crear y Drain reconoce cada archivo de la carpeta. Se puede mover a cuarentena.
-- **Revisar:** es una salida de compilación, una dependencia o una caché que Drain mide y no toca.
-- **Protegido:** sesiones, configuración, ejecutables o copias de trabajo. Drain solo muestra el tamaño.
+**Para limpiar** muestra lo que se puede sacar, agrupado por proyecto. Nada viene marcado. «Sin cambios hace más de 30 días» marca solo los proyectos que dejaste quietos hace un mes. Tocar un disco o un tipo filtra la lista. Tocar un proyecto muestra sus partes, la evidencia y la ruta exacta.
 
-Esta versión mueve dos tipos de carpeta: la caché incremental de Cargo (`target\debug\incremental` y `target\release\incremental`) y la caché de webpack de Next.js (`.next\cache\webpack`). Si adentro hay algo que Drain no reconoce, un archivo versionado en Git, un enlace o cambios de los últimos diez minutos, la carpeta queda en «Revisar».
+| Herramienta | Qué ofrece Drain |
+| --- | --- |
+| Rust | `incremental`, `deps` y `build` dentro de `target`. Tus ejecutables quedan. |
+| Next.js | Las cachés de webpack y de Turbopack |
+| Node.js | `node_modules`, solo con un `package.json` y un archivo de bloqueo al lado |
+| npm | Los paquetes descargados (`_cacache`) |
+| Gradle | `build\intermediates` y la carpeta `.gradle` del proyecto. Tus APK quedan. |
+| .NET | `obj` |
 
-La variación compara dos análisis completos de las mismas carpetas. Con uno solo, Drain dice «Primera medición».
+El resto solo se mide y aparece en **Todo**: ejecutables, salidas de compilación, entornos de Python, perfiles de agentes, sesiones, configuración y copias de trabajo.
 
-## Cuarentena
+Una carpeta también queda bloqueada si Drain encuentra un archivo que la herramienta no crea, algo versionado en Git, un enlace a otro lugar o cambios de los últimos diez minutos. El detalle dice cuál fue el motivo.
 
-Mover a cuarentena no libera espacio. La carpeta cambia de lugar en el mismo disco y se puede restaurar aunque reinicies.
+**Creció** compara dos mediciones completas de las mismas carpetas, así que necesita una segunda medición.
 
-- **Restaurar** la devuelve a su lugar. Si ya existe otra carpeta ahí, Drain no la toca y ofrece restaurar al lado.
-- **Vaciar** borra lo que elijas, de forma permanente. Pide una revisión y una confirmación aparte. Recién ahí sube «Espacio liberado».
+## Limpiar y liberar
 
-Drain nunca vacía la cuarentena por su cuenta.
+Son dos pasos:
 
-## Excluir
+1. Las carpetas pasan a una cuarentena en el mismo disco. Todavía no se libera espacio y las podés devolver.
+2. «Liberar» las borra para siempre, con una segunda confirmación. No pasan por la papelera.
 
-Desde el detalle de una fila, «Excluir» la saca de los análisis. En Ajustes, «Excluir una carpeta» sirve para cualquier otra. Se vuelve a incluir con la cruz.
+Podés parar en el primer paso y decidir días después, desde la cuarentena que está abajo en el panel. Restaurar nunca pisa nada: si hay una carpeta nueva en ese lugar, Drain ofrece restaurar al lado. Drain nunca vacía la cuarentena por su cuenta.
+
+Después de limpiar, la próxima compilación tarda más. Si sacaste dependencias, reinstalalas antes de volver a usar el proyecto.
+
+## Carpetas
+
+En Ajustes está dónde busca Drain. Podés agregar una carpeta, o quitar una para que no vuelva a aparecer. «No mostrar más», en el detalle de un resultado, oculta esa carpeta hasta que la saques de la lista de ocultas.
 
 ## Datos guardados
 
-Todo está en `%LOCALAPPDATA%\Drain`: carpetas elegidas, tamaños de los últimos 30 días y registro de la cuarentena. En los demás discos, la cuarentena está en `.drain-quarantine`, en la raíz del disco. Drain no guarda contenido de archivos ni de conversaciones.
+Todo está en `%LOCALAPPDATA%\Drain`: la lista de carpetas, los tamaños de los últimos 30 días y el registro de la cuarentena. En los demás discos, la cuarentena es `.drain-quarantine`, en la raíz del disco. Drain no guarda contenido de archivos ni de conversaciones.
 
-Si `estado.json` se daña, Drain recupera la copia anterior o empieza de nuevo y conserva el archivo dañado. La cuarentena tiene su propio registro.
+Si `state.json` se daña, Drain recupera la copia anterior o empieza de nuevo y conserva el archivo dañado. La cuarentena tiene su propio registro.
 
 ## Desinstalar
 
-1. Restaurá o vaciá lo que tengas en cuarentena.
+1. Restaurá o borrá lo que tengas en cuarentena.
 2. En Ajustes, apagá «Abrir Drain al iniciar Windows».
 3. Salí desde el menú de la bandeja.
 4. Borrá `drain.exe`, `%LOCALAPPDATA%\Drain` y las carpetas `.drain-quarantine` vacías.
@@ -57,18 +68,18 @@ Si borrás los datos con carpetas en cuarentena, las perdés.
 
 ## Probar sin riesgo
 
-`tools\demo.ps1` crea un perfil ficticio. Con `--home`, Drain no mira las carpetas de tu cuenta. Con `--data`, usa otro registro y otra instancia. El script necesita que tu equipo permita ejecutar scripts de PowerShell.
+`tools\demo.ps1` crea un perfil ficticio. Con `--home`, Drain no mira tus discos ni tu cuenta. Con `--data`, usa otro registro. Tu equipo tiene que permitir scripts de PowerShell.
 
 ```powershell
 .\tools\demo.ps1 -Root D:\drain-demo
-.\drain.exe --data D:\drain-demo\datos --home D:\drain-demo\casa
+.\drain.exe --data D:\drain-demo\data --home D:\drain-demo\home
 ```
 
-El perfil reserva cerca de 6 GB reales. Con `-Scale 0.1` ocupa la décima parte. Para terminar, salí de Drain y borrá `D:\drain-demo`.
+Ocupa cerca de 7 GB reales, o la décima parte con `-Scale 0.1`. Para terminar, salí de Drain y borrá `D:\drain-demo`.
 
-## Límites de esta versión
+## Límites actuales
 
-- Cada análisis recorre las carpetas completas. No escucha cambios del disco.
+- Cada medición recorre las carpetas completas. Drain no vigila los cambios del disco.
 - No sigue enlaces simbólicos ni junctions, y no admite unidades de red.
-- El tamaño de carpetas con enlaces duros compartidos es aproximado. La parte compartida no se cuenta como recuperable.
-- El modo sin conexión de tus herramientas no se comprueba: vaciar una caché puede obligarte a descargar o compilar de nuevo.
+- El tamaño es aproximado en carpetas con enlaces duros compartidos. La parte compartida no se cuenta como recuperable.
+- Drain no comprueba si tus herramientas pueden trabajar sin conexión. Sacá dependencias cuando tengas internet.
