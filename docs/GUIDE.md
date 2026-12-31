@@ -1,19 +1,23 @@
 # Drain guide
 
-Drain runs on Windows 11 x64. It is a single executable, works offline and does not ask for administrator rights. [Guía en español](GUIA.md).
+Drain runs on Windows 11 x64, macOS 15 or later on Apple Silicon, and Linux x86_64. It works offline and does not ask for administrator rights. [Guía en español](GUIA.md).
 
 ## Open it
 
-Copy `drain.exe` to a folder where it can stay, and open it. The first time it looks for projects on every local drive and measures them. That can take a few minutes, so you can close the panel: Drain stays in the tray and tells you when it is done.
+- Windows: copy `drain.exe` to a folder where it can stay, and open it.
+- macOS: move Drain to Applications and open it. It lives in the menu bar.
+- Linux: run `./install.sh` and open Drain from the application menu.
 
-If you do not see the icon, look behind the hidden icons arrow.
+The first time it looks for projects on every local drive and measures them. That can take a few minutes, so you can close the panel: Drain stays in the tray and tells you when it is done.
+
+If you do not see the icon on Windows, look behind the hidden icons arrow. On Linux, GNOME needs the AppIndicator extension. Without a tray, open Drain again to show the panel.
 
 - Click: open or close the panel.
 - Right click: scan, settings and exit.
 - F5: scan again.
 - Escape: go back one step or close the panel.
 
-The executable is not signed, so SmartScreen may warn you if you downloaded it. Compare its SHA-256 with the one in `SHA256SUMS.txt`.
+The downloads are not signed with a paid certificate, so SmartScreen on Windows and Gatekeeper on macOS warn you the first time. Compare the SHA-256 with the one in `SHA256SUMS.txt`, or build Drain yourself.
 
 To use Drain in Spanish, open Settings and choose Español.
 
@@ -27,7 +31,7 @@ To use Drain in Spanish, open Settings and choose Español.
 | Next.js | The webpack and Turbopack caches |
 | Node.js | `node_modules`, only with a `package.json` and a lockfile next to it |
 | npm | Downloaded packages (`_cacache`) |
-| Gradle | `build\intermediates` and the project `.gradle`. Your APKs stay. |
+| Gradle | `build/intermediates` and the project `.gradle`. Your APKs stay. |
 | .NET | `obj` |
 
 Everything else is only measured and shows up in **All**: executables, build outputs, Python environments, agent profiles, sessions, settings and working copies.
@@ -45,6 +49,8 @@ Cleaning takes two steps:
 
 You can stop after the first step and decide days later from the quarantine at the bottom of the panel. Restoring never overwrites: if a new folder took its place, Drain offers to restore next to it. Drain never empties the quarantine by itself.
 
+Both steps go on if you close the panel. The tray icon says how much is left and a notice tells you when it ends. **Stop** finishes the current folder and leaves the others as they were.
+
 After cleaning, the next build takes longer. Reinstall the dependencies of a project before using it again.
 
 ## Folders
@@ -53,16 +59,16 @@ Settings shows where Drain looks. You can add a folder, or remove one so it stay
 
 ## Stored data
 
-Everything is in `%LOCALAPPDATA%\Drain`: the list of folders, the sizes of the last 30 days and the quarantine records. On other drives, the quarantine is `.drain-quarantine` at the root of the drive. Drain never stores what is inside your files or conversations.
+Everything is in `%LOCALAPPDATA%\Drain`, `~/Library/Application Support/Drain` on macOS, or `~/.local/share/drain` on Linux: the list of folders, the sizes of the last 30 days and the quarantine records. On other drives, the quarantine is `.drain-quarantine` at the root of the drive. Drain never stores what is inside your files or conversations.
 
 If `state.json` gets damaged, Drain recovers the previous copy, or starts over and keeps the damaged file. The quarantine has its own records.
 
 ## Uninstall
 
 1. Restore or delete whatever is in quarantine.
-2. In Settings, turn off "Open Drain when Windows starts".
+2. In Settings, turn off "Open Drain when you sign in".
 3. Exit from the tray menu.
-4. Delete `drain.exe`, `%LOCALAPPDATA%\Drain` and the empty `.drain-quarantine` folders.
+4. Delete the program, its data folder and the empty `.drain-quarantine` folders.
 
 If you delete the data while folders are in quarantine, you lose them.
 
@@ -75,11 +81,15 @@ If you delete the data while folders are in quarantine, you lose them.
 .\drain.exe --data D:\drain-demo\data --home D:\drain-demo\home
 ```
 
-It takes about 7 GB of real space, or a tenth with `-Scale 0.1`. To finish, exit Drain and delete `D:\drain-demo`.
+It takes about 7 GB of real space, or a tenth with `-Scale 0.1`. To finish, exit Drain and delete `D:\drain-demo`. On macOS and Linux use `tools/demo.sh`, which takes about 1 GB.
 
 ## Current limits
 
 - Each scan walks the whole folders. Drain does not watch the disk for changes.
 - It does not follow symbolic links or junctions, and does not support network drives.
+- On macOS and Linux an open file does not stop a folder from moving, as it does on Windows. Drain relies on the ten quiet minutes and on Cargo's own lock, so close your editor and dev servers first.
+- On APFS, Btrfs and other systems that share blocks between copies, cleaning can free less than the size shown.
+- On Linux with Wayland, the system decides where the panel appears.
+- The macOS and Linux builds are experimental.
 - Sizes are approximate for folders with shared hard links. The shared part is not counted as recoverable.
 - Drain does not check whether your tools can work offline. Clean dependencies when you have a connection.
