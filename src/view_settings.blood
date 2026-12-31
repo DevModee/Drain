@@ -6,7 +6,7 @@ pub fn welcome(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
     drain.look.text(mut v, "t", "Elegir carpetas", 18.0, drain.look.SEMI, drain.look.TEXT)
     v.describe_heading()
     drain.look.gap(mut v, "g1", 5.0)
-    drain.look.para(mut v, "p", "Drain mide compilaciones, agentes y dependencias en las carpetas que elijas. Mira nombres, tamaños y fechas. No abre tus archivos.", 12.5, drain.look.SOFT)
+    drain.look.para(mut v, "p", "Drain mide compilaciones, agentes y dependencias en las carpetas que elijas. Mira nombres, tamaños, fechas y el índice de Git. No lee el contenido de tus archivos.", 12.5, drain.look.SOFT)
     drain.look.gap(mut v, "g2", 11.0)
     drain.look.rule(mut v, "l1")
     v.scroll("list", ui.Box { h: .Fill, gap: 1.0, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>

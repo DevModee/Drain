@@ -259,7 +259,7 @@ priv fn first(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
             drain.look.text(mut v, "b", "${drain.text.count(s.progress.files)} archivos en ${drain.text.count(s.progress.dirs)} carpetas", 12.0, drain.look.REGULAR, drain.look.DIM)
         } else {
             drain.look.text(mut v, "a", "Listo para la primera medición", 18.0, drain.look.SEMI, drain.look.TEXT)
-            drain.look.para(mut v, "b", "Drain va a medir ${drain.text.plural(s.view.roots.len(), "carpeta", "carpetas")}. Mira nombres, tamaños y fechas. No abre tus archivos ni mueve nada.", 12.5, drain.look.SOFT)
+            drain.look.para(mut v, "b", "Drain va a medir ${drain.text.plural(s.view.roots.len(), "carpeta", "carpetas")}. Mira nombres, tamaños, fechas y el índice de Git. No lee el contenido de tus archivos ni mueve nada.", 12.5, drain.look.SOFT)
         }
     }
     v.row("act", ui.Box { gap: 9.0 }) { mut v =>

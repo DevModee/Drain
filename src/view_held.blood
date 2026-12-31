@@ -47,7 +47,7 @@ priv fn item(s: drain.app.State, h: drain.store.Held, mut v: ui.View<drain.app.M
                 v.describe_label("Elegir ${h.project} ${h.short} para vaciar")
             } else { v.spacer("pick", drain.look.fixed(32.0), drain.look.fixed(1.0)) }
             v.col("t", ui.Box { gap: 1.0, pad: ui.Insets { left: 4.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
-                let a = drain.look.middle(mut v, if h.project.is_empty() { h.short.clone() } else { "${h.project} · ${h.short}" }, 13.0, drain.look.MEDIUM, 212.0)
+                let a = drain.look.middle(mut v, if h.project.is_empty() { h.short.clone() } else { "${h.project} · ${h.short}" }, 13.0, drain.look.MEDIUM, 250.0)
                 drain.look.text(mut v, "a", a, 13.0, drain.look.MEDIUM, drain.look.TEXT)
                 drain.look.text(mut v, "b", "${drain.text.size(h.print.allocated)} · ${drain.text.ago(s.now - h.created)}", 11.5, drain.look.REGULAR, drain.look.DIM)
             }
