@@ -1,0 +1,118 @@
+/// Un solo hilo dueño del motor. Recibe pedidos, contesta con eventos y despierta a la ventana.
+/// Entre pedidos queda bloqueado: no consulta nada por su cuenta.
+namespace drain.work
+
+pub enum Job {
+    Refresh
+    Scan
+    LookAround
+    AddRoot { path: str, kind: drain.rules.RootKind }
+    Accept { ids: Vec<str> }
+    RemoveRoot { id: u64 }
+    SetAlias { id: u64, alias: str }
+    ExcludeRow { id: str }
+    ExcludePath { path: str }
+    RemoveExclusion { id: u64 }
+    SetSettings { to: drain.store.Settings }
+    PlanMove { ids: Vec<str> }
+    PlanPurge { ids: Vec<str> }
+    Run { plan: str, kind: drain.engine.PlanKind }
+    Restore { id: str, aside: bool }
+    Reveal { id: str }
+    DismissNotice
+}
+
+pub enum Event {
+    /// No se pudieron abrir los datos. No se atienden pedidos.
+    Broken { why: str }
+    View { view: drain.engine.View }
+    Started
+    Progress { at: drain.scan.Progress }
+    Scanned { done: bool }
+    Planned { plan: drain.engine.Plan }
+    Finished { report: drain.engine.Report }
+    Restored { to: drain.quarantine.Restored, id: str }
+    Reveal { path: str }
+    Refused { why: str }
+    Notice { text: str }
+}
+
+const RETRY_MS: i64 = 3_600_000
+/// Un avance cada tanto: la pantalla no gana nada con más.
+const STEP_NS: u64 = 120_000_000
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+priv fn tell(out: std.sync.Channel<Event>, move e: Event) needs { drain.shell.Win } {
+    if out.send(move e) is .Ok(_) { drain.shell.wake() }
+}
+
+pub fn run(config: drain.engine.Config, jobs: std.sync.Channel<Job>, out: std.sync.Channel<Event>, cancel: std.sync.Atomic<u32>) needs { drain.os.Files, drain.shell.Win, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let g = drain.engine.open(config) catch { drain.store.Problem { why } => { tell(out, .Broken { why }); return } }
+    tell(out, .View { view: g.view() })
+    // Después de un análisis automático que no pudo terminar, se espera antes de repetir.
+    let not_before: i64 = 0
+    while true {
+        let now = now_ms()
+        let due: Option<i64> = if g.next_scan_in(now) is .Some(left) { .Some(std.num.max(left, not_before - now)) } else { .None }
+        let auto = false
+        let got = wait_job(jobs, due, mut auto)
+        let .Some(job) = move got else { return }
+        if auto { not_before = now_ms() + RETRY_MS }
+        serve(mut g, move job, out, cancel) catch { drain.store.Problem { why } => { if !auto { tell(out, .Refused { why }) } } }
+        tell(out, .View { view: g.view() })
+    }
+}
+
+/// Espera un pedido. `.None` si la aplicación cerró. Vencido el plazo, toca el análisis diario.
+priv fn wait_job(jobs: std.sync.Channel<Job>, due: Option<i64>, mut auto: bool) -> Option<Job> {
+    let .Some(ms) = due else { return try { Option.Some(jobs.recv()?) } catch { std.sync.ChannelClosed { .. } => .None } }
+    let got = jobs.recv_timeout(ms.to_u64() * 1_000_000)
+    match got {
+        .Ok(j) => .Some(j.clone())
+        .Err(.Timeout) => { auto = true; .Some(.Scan) }
+        .Err(.Closed) => .None
+    }
+}
+
+priv fn serve(mut g: drain.engine.Engine, move job: Job, out: std.sync.Channel<Event>, cancel: std.sync.Atomic<u32>) needs { drain.os.Files, drain.shell.Win, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { drain.store.Problem } {
+    match move job {
+        .Refresh => {}
+        .Scan => {
+            tell(out, .Started)
+            let last: u64 = 0
+            let done = try {
+                g.scan(cancel, now_ms(), { p =>
+                    let t = std.sys.Clock.now()
+                    if t - last > STEP_NS || p.checking { last = t; tell(out, .Progress { at: p }) }
+                })?
+            } catch { drain.store.Problem { why } => { tell(out, .Scanned { done: false }); fail drain.store.Problem { why } } }
+            cancel.store(0, .Relaxed)
+            tell(out, .Scanned { done })
+            if done {
+                let text = g.growth_notice(now_ms())?
+                if !text.is_empty() { tell(out, .Notice { text }) }
+            }
+            // La memoria del recorrido no hace falta hasta el próximo.
+            drain.shell.trim()
+        }
+        .LookAround => g.look_around()
+        .AddRoot { path, kind } => g.add_root(path, kind)?
+        .Accept { ids } => g.accept(ids)?
+        .RemoveRoot { id } => g.remove_root(id)?
+        .SetAlias { id, alias } => g.set_alias(id, alias)?
+        .ExcludeRow { id } => g.exclude_row(id)?
+        .ExcludePath { path } => g.exclude_path(path)?
+        .RemoveExclusion { id } => g.remove_exclusion(id)?
+        .SetSettings { to } => g.set_settings(to)?
+        .PlanMove { ids } => tell(out, .Planned { plan: g.plan_move(ids, now_ms())? })
+        .PlanPurge { ids } => tell(out, .Planned { plan: g.plan_purge(ids, now_ms())? })
+        .Run { plan, kind } => {
+            let report = if kind == .Move { g.run_move(plan, now_ms())? } else { g.run_purge(plan, now_ms())? }
+            tell(out, .Finished { report })
+        }
+        .Restore { id, aside } => tell(out, .Restored { to: g.restore(id, aside)?, id })
+        .Reveal { id } => tell(out, .Reveal { path: g.row_path(id)? })
+        .DismissNotice => g.dismiss_notice()
+    }
+}
