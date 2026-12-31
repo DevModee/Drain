@@ -29,6 +29,7 @@ Package {
             "drain_shell_place"
             "drain_shell_dress"
             "drain_shell_since_click"
+            "drain_shell_cores"
             "drain_shell_trim"
             "drain_shell_autostart"
             "drain_fs_open"

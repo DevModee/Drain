@@ -110,6 +110,7 @@ priv fn Live.show(mut l: Live) needs { drain.shell.Win } {
     l.focused = false
     l.s.fade = false
     if !l.warm && l.s.screen is .Settings | .About | .Held | .List { l.s.screen = .Home; l.s.menu = .None }
+    if !l.warm { drain.shell.all_cores() }
     l.warm = true
 }
 
@@ -170,6 +171,7 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
     let l = Live { s: drain.app.State { autostart: drain.shell.autostart() }, still: drain.shell.reduced_motion() }
     let shown = "Drain"
     let _ = drain.shell.icon(shown)
+    drain.shell.few_cores()
     let hidden_at: u64 = 0
     let blurred_at: u64 = 0
     // Desde cuándo se espera el primer cuadro útil: 0 si no se espera ninguno.
@@ -237,7 +239,7 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
         if l.open {
             if opening {
                 let front = drain.shell.dress()
-                if !l.s.loading { opening = false; note(o, "panel ${drain.shell.since_click_us()} us, al frente $front") }
+                if !l.s.loading { opening = false; drain.shell.few_cores(); note(o, "panel ${drain.shell.since_click_us()} us, al frente $front") }
             }
             if r.window(.Panel) is .Some(info) {
                 if info.focused { l.picking = false }

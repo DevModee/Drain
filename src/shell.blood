@@ -16,6 +16,7 @@ pub shareable extern service Win {
     priv fn place(mut out: [i32]) -> i32 = "drain_shell_place"
     priv fn dress() -> i32 = "drain_shell_dress"
     priv fn since_click() -> i64 = "drain_shell_since_click"
+    priv fn cores(few: i32) = "drain_shell_cores"
     priv fn trim() = "drain_shell_trim"
     priv fn autostart(mode: i32) -> i32 = "drain_shell_autostart"
 }
@@ -46,6 +47,9 @@ pub fn notice(title: str, body: str) needs { Win } { Win.notice(title, body) }
 pub fn reduced_motion() -> bool needs { Win } { Win.reduced() == 1 }
 pub fn dress() -> bool needs { Win } { Win.dress() == 1 }
 pub fn since_click_us() -> i64 needs { Win } { Win.since_click() }
+/// Todos los núcleos para abrir la ventana, dos para el resto.
+pub fn all_cores() needs { Win } { Win.cores(0) }
+pub fn few_cores() needs { Win } { Win.cores(1) }
 pub fn trim() needs { Win } { Win.trim() }
 pub fn menu(items: str) -> i32 needs { Win } { Win.menu(items) }
 pub fn autostart() -> bool needs { Win } { Win.autostart(0) == 1 }

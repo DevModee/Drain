@@ -117,6 +117,10 @@ int32_t drain_shell_open(const uint8_t *key, size_t key_len) {
         g_mutex = NULL;
         return 1;
     }
+    // El panel es chico: lo dibuja WARP, el renderizador por software de Windows. Así no se carga el
+    // controlador de la placa, que en algunas Radeon deja un hilo girando y 120 MB ocupados después
+    // de cerrar la ventana. Con BLOOD_UI_PREFER_WARP=0 se usa la placa.
+    if (!GetEnvironmentVariableW(L"BLOOD_UI_PREFER_WARP", NULL, 0)) SetEnvironmentVariableW(L"BLOOD_UI_PREFER_WARP", L"1");
     WNDCLASSW wc = { .lpfnWndProc = proc, .hInstance = GetModuleHandleW(NULL), .lpszClassName = name };
     if (!RegisterClassW(&wc)) return -1;
     // Ventana oculta de primer nivel: las de solo mensajes no reciben TaskbarCreated.
@@ -285,6 +289,27 @@ int32_t drain_shell_dress(void) {
     DwmSetWindowAttribute(hwnd, 34, &none, sizeof none);
     if (IsWindowVisible(hwnd) && GetForegroundWindow() != hwnd) SetForegroundWindow(hwnd);
     return GetForegroundWindow() == hwnd ? 1 : 0;
+}
+
+// WARP reparte cada cuadro entre todos los núcleos y sus hilos se esperan girando. Con dos alcanza
+// para el panel y para el análisis, y desplazar una lista usa la cuarta parte de procesador.
+// `few` en 0 devuelve todos, para crear la ventana más rápido.
+void drain_shell_cores(int32_t few) {
+    ULONG size = 0, ids[2], n = 0;
+    BYTE seen[2] = {0};
+    if (!few) { SetProcessDefaultCpuSets(GetCurrentProcess(), NULL, 0); return; }
+    GetSystemCpuSetInformation(NULL, 0, &size, GetCurrentProcess(), 0);
+    uint8_t *all = size ? malloc(size) : NULL;
+    if (all && GetSystemCpuSetInformation((SYSTEM_CPU_SET_INFORMATION *)all, size, &size, GetCurrentProcess(), 0)) {
+        for (ULONG at = 0; at < size && n < 2;) {
+            SYSTEM_CPU_SET_INFORMATION *c = (SYSTEM_CPU_SET_INFORMATION *)(all + at);
+            // Dos núcleos distintos, no dos hilos del mismo.
+            if (c->Type == CpuSetInformation && (!n || c->CpuSet.CoreIndex != seen[0])) { seen[n] = c->CpuSet.CoreIndex; ids[n++] = c->CpuSet.Id; }
+            at += c->Size;
+        }
+        if (n == 2) SetProcessDefaultCpuSets(GetCurrentProcess(), ids, n);
+    }
+    free(all);
 }
 
 // Entre el último pedido de abrir y ahora, en microsegundos. -1 si no hubo ninguno.
