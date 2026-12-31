@@ -1,0 +1,260 @@
+/// La ventana sin Windows: acciones, pantallas y ubicación del panel.
+namespace drain.app_tests
+
+const MB: u64 = 1_048_576
+
+priv fn entry(project: str, path: str, kind: drain.rules.Kind, bytes: u64) -> drain.scan.Entry {
+    let f = kind.facts()
+    drain.scan.Entry {
+        key: path.clone(), root_id: 1, path: path.clone(), short: "carpeta", kind, safety: f.safety, tool: f.tool.to_owned(), project: project.clone()
+        workspace: "", origin: "", estimated: false, logical: bytes, allocated: bytes, files: 10, recoverable: bytes, shared: 0, newest: 1, complete: true
+        evidence: "Encontré Cargo.toml.", blocked: "", movable: kind == .CargoIncremental || kind == .NextWebpack, print: .None
+    }
+}
+
+priv fn row(id: str, move e: drain.scan.Entry, grown: i64) -> drain.engine.Row {
+    let delta: Option<drain.engine.Delta> = if grown == 0 { .None } else { .Some(drain.engine.Delta { bytes: grown, since: 0, until: 3_600_000, is_new: false }) }
+    drain.engine.Row { id: id.clone(), e, delta }
+}
+
+priv fn held() -> drain.store.Held {
+    drain.store.Held {
+        id: "h1", op: "o1", state: .Quarantined, key: "k", root: "C:\\dev", original: "C:\\dev\\vein\\target\\debug\\incremental", dest: "C:\\datos\\cuarentena\\h1", short: "target/debug/incremental"
+        kind: .CargoIncremental, project: "vein", print: drain.tree.Print { volume: 1, id: 2, created: 1, files: 10, logical: 300 * MB, allocated: 300 * MB, hash: "" }, manifest: "", recoverable: 300 * MB, created: 1, target: "", note: ""
+    }
+}
+
+/// Motor inventado: tres categorías, dos discos, una fila protegida y una en cuarentena.
+priv fn view() -> drain.engine.View {
+    let rows: Vec<drain.engine.Row> = [
+        row("a", entry("vein", "C:\\dev\\vein\\target\\debug\\incremental", .CargoIncremental, 900 * MB), 200 * MB.to_i64())
+        row("b", entry("vein", "C:\\dev\\vein\\target\\debug", .CargoOutput, 1_500 * MB), 0)
+        row("c", entry("tienda", "D:\\web\\tienda\\.next\\cache\\webpack", .NextWebpack, 400 * MB), 700 * MB.to_i64())
+        row("d", entry("vein", "C:\\dev\\vein\\build", .BloodOutput, 5 * MB), 0)
+        row("e", entry("", "C:\\casa\\.claude\\cache", .AgentCache, 120 * MB), 0)
+        row("f", entry("tienda", "D:\\web\\tienda\\node_modules", .NodeModules, 800 * MB), 0 - 50 * MB.to_i64())
+    ]
+    let scan = drain.store.ScanRow { id: 1, finished: 3_600_000, duration_ms: 900, status: .Complete, scope: "s", files: 60, dirs: 12, error_count: 0, errors: [], total: 3_725 * MB }
+    drain.engine.View {
+        roots: [drain.scan.Root { id: 1, path: "C:\\dev", kind: .Folder, alias: "Trabajo", volume: 1, file_id: 1 }]
+        exclusions: [drain.store.Exclusion { id: 1, path: "C:\\dev\\privado" }]
+        suggestions: [drain.engine.Suggestion { id: "folder", kind: .Folder, label: "Proyectos", path: "C:\\casa\\source\\repos" }]
+        results: .Some(drain.engine.Results { scan, rows, reviewable: 3_720 * MB, protected: 5 * MB, projects: 2, delta: .Some(drain.engine.Delta { bytes: 850 * MB.to_i64(), since: 0, until: 3_600_000, is_new: false }), no_delta: .Nothing, stale_scope: false })
+        held: [held()], held_bytes: 300 * MB, freed: 480 * MB
+    }
+}
+
+priv fn ready() -> drain.app.State {
+    let s = drain.app.State { now: 3_700_000 }
+    let _ = s.take(.View { view: view() })
+    s
+}
+
+priv fn plan(kind: drain.engine.PlanKind) -> drain.engine.Plan {
+    let ok = drain.engine.PlanItem { id: "a", kind: .CargoIncremental, project: "vein", short: "target/debug/incremental", path: "C:\\dev\\vein\\target\\debug\\incremental", bytes: 900 * MB, blocked: "" }
+    let no = drain.engine.PlanItem { id: "c", kind: .NextWebpack, project: "tienda", short: ".next/cache/webpack", path: "D:\\web\\tienda\\.next\\cache\\webpack", bytes: 400 * MB, blocked: "Cambió hace poco." }
+    drain.engine.Plan { id: "p1", kind, items: [ok, no], bytes: 900 * MB, count: 1 }
+}
+
+priv fn asked(mut s: drain.app.State) -> u64 { let n = s.todo.len(); s.todo.clear(); n }
+
+test "resumen por categoría: suma lo revisable y elige qué mostrar primero" {
+    let s = ready()
+    assert !s.loading && s.groups[0].bytes == 2_800 * MB && s.groups[0].rows == 3
+    assert s.groups[1].bytes == 120 * MB && s.groups[2].bytes == 800 * MB
+    // Lo que más creció va primero, aunque no sea lo más grande.
+    let .Some(best) = s.groups[0].best else { assert false; return }
+    let .Some(r) = s.view.results else { assert false; return }
+    assert r.rows[best].id == "c"
+}
+
+test "la lista ordena por tamaño o crecimiento, filtra y deja lo protegido aparte" {
+    let s = ready()
+    drain.app.update(mut s, .Files)
+    let .Some(r) = s.view.results else { assert false; return }
+    let (open, shut) = s.listed()
+    assert open.len() == 3 && shut.len() == 1 && r.rows[open[0]].id == "b" && r.rows[shut[0]].id == "d"
+    drain.app.update(mut s, .SortBy(.Growth))
+    let (grown, _) = s.listed()
+    assert r.rows[grown[0]].id == "c" && r.rows[grown[1]].id == "a" && r.rows[grown[2]].id == "b"
+    drain.app.update(mut s, .Project("tienda"))
+    assert s.listed().0.len() == 1
+    drain.app.update(mut s, .Project(""))
+    drain.app.update(mut s, .Drive("C:"))
+    assert s.listed().0.len() == 2
+    assert s.choices(.Project).len() == 2 && s.choices(.Drive).len() == 2
+}
+
+test "Escape vuelve de a un paso y recién en el inicio esconde la ventana" {
+    let s = ready()
+    drain.app.update(mut s, .Files)
+    drain.app.update(mut s, .Open(.Project))
+    assert s.back() && s.screen == .List && s.menu == .None
+    let _ = s.take(.Planned { plan: plan(.Move) })
+    assert s.screen == .Review && s.holds()
+    assert s.back() && s.screen == .List && s.plan is .None && !s.holds()
+    assert s.back() && s.screen == .Home
+    assert !s.back()
+    let _ = s.take(.Planned { plan: plan(.Purge) })
+    assert s.back() && s.screen == .Held
+    drain.app.update(mut s, .Go(.About))
+    assert s.back() && s.screen == .Settings
+}
+
+test "mover pide un plan y se confirma una sola vez" {
+    let s = ready()
+    drain.app.update(mut s, .PlanMove)
+    assert asked(mut s) == 0
+    drain.app.update(mut s, .Pick("a"))
+    assert s.picked_bytes() == 900 * MB
+    drain.app.update(mut s, .PlanMove)
+    drain.app.update(mut s, .PlanMove)
+    assert asked(mut s) == 1
+    let _ = s.take(.Planned { plan: plan(.Move) })
+    drain.app.update(mut s, .Confirm)
+    drain.app.update(mut s, .Confirm)
+    assert asked(mut s) == 1 && s.busy == .Moving
+    // Con la operación en marcha no se puede salir ni empezar otra.
+    assert s.back() && s.screen == .Review
+    drain.app.update(mut s, .Scan)
+    assert asked(mut s) == 0 && !s.scanning
+    let _ = s.take(.Finished { report: drain.engine.Report { kind: .Move, bytes: 900 * MB } })
+    assert s.screen == .Report && s.busy == .No && s.picked.is_empty() && s.plan is .None
+}
+
+test "vaciar exige la confirmación explícita y no la hereda de un plan anterior" {
+    let s = ready()
+    drain.app.update(mut s, .PickHeld("h1"))
+    assert s.held_bytes() == 300 * MB
+    let _ = s.take(.Planned { plan: plan(.Purge) })
+    drain.app.update(mut s, .Confirm)
+    assert asked(mut s) == 0 && s.busy == .No
+    drain.app.update(mut s, .Understood)
+    let _ = s.take(.Planned { plan: plan(.Purge) })
+    drain.app.update(mut s, .Confirm)
+    assert asked(mut s) == 0
+    drain.app.update(mut s, .Understood)
+    drain.app.update(mut s, .Confirm)
+    assert asked(mut s) == 1 && s.busy == .Purging
+}
+
+test "un pedido rechazado libera la ventana y conserva el motivo" {
+    let s = ready()
+    drain.app.update(mut s, .Pick("a"))
+    let _ = s.take(.Planned { plan: plan(.Move) })
+    drain.app.update(mut s, .Confirm)
+    let _ = s.take(.Refused { why: "La revisión venció." })
+    assert s.busy == .No && s.screen == .List && s.error == "La revisión venció." && !s.holds()
+}
+
+test "cancelar el análisis se pide una vez y conserva la selección" {
+    let s = ready()
+    drain.app.update(mut s, .Pick("a"))
+    drain.app.update(mut s, .Scan)
+    drain.app.update(mut s, .Scan)
+    assert asked(mut s) == 1
+    drain.app.update(mut s, .StopScan)
+    drain.app.update(mut s, .StopScan)
+    assert asked(mut s) == 1
+    let _ = s.take(.Scanned { done: false })
+    assert !s.scanning && !s.stopping && s.picked.len() == 1
+}
+
+test "lo elegido que desaparece deja de estar elegido" {
+    let s = ready()
+    drain.app.update(mut s, .Pick("a"))
+    drain.app.update(mut s, .PickHeld("h1"))
+    let _ = s.take(.View { view: drain.engine.View {} })
+    assert s.picked.is_empty() && s.held.is_empty()
+}
+
+/// Dibuja una pantalla y devuelve lo que encontró el medidor de la interfaz.
+priv fn inspect(s: drain.app.State, name: str) -> str {
+    let w = ui.Scene.open<drain.app.Msg>(1024, drain.look.W, drain.look.H)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => drain.view.draw(s, mut v) })
+    let out = ""
+    let found = ui.lint_layout(w, ui.LayoutLintConfig { check_viewport_read: true })
+    ui.lint_contrast(w, ui.ContrastConfig {}, mut found)
+    for f in found { out.push("$name: ${f.rule.slug()} ${f.detail} (${f.measured} / ${f.limit})\n") }
+    // Todo lo que se puede accionar dice qué es.
+    let controls: u64 = 0
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = w.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    let (button, field, switch, radio) = (ui.engine.Role.Button.raw(), ui.engine.Role.TextField.raw(), ui.engine.Role.Switch.raw(), ui.engine.Role.RadioButton.raw())
+    for n in nodes {
+        if n.role != button && n.role != field && n.role != switch && n.role != radio { continue }
+        controls += 1
+        if n.label_len == 0 { out.push("$name: control sin nombre, rol ${n.role} en ${n.x}, ${n.y}, ${n.w} x ${n.h}\n") }
+    }
+    // La pantalla de error solo informa.
+    if controls == 0 && s.broken.is_empty() { out.push("$name: sin controles\n") }
+    out
+}
+
+test "todas las pantallas entran en el panel, se leen y nombran sus controles" {
+    let out = ""
+    out.push(inspect(drain.app.State {}, "cargando"))
+    let first = drain.app.State {}
+    let _ = first.take(.View { view: drain.engine.View { suggestions: view().suggestions } })
+    out.push(inspect(first, "bienvenida"))
+    let s = ready()
+    out.push(inspect(s, "inicio"))
+    drain.app.update(mut s, .Scan)
+    out.push(inspect(s, "analizando"))
+    let _ = s.take(.Scanned { done: false })
+    drain.app.update(mut s, .Files)
+    drain.app.update(mut s, .Pick("a"))
+    drain.app.update(mut s, .Expand("a"))
+    out.push(inspect(s, "lista"))
+    drain.app.update(mut s, .Open(.Project))
+    out.push(inspect(s, "filtro"))
+    let _ = s.take(.Planned { plan: plan(.Move) })
+    out.push(inspect(s, "revisión"))
+    let _ = s.take(.Planned { plan: plan(.Purge) })
+    out.push(inspect(s, "vaciado"))
+    let done = drain.engine.Done { project: "vein", short: "target/debug/incremental", bytes: 900 * MB, reason: "" }
+    let not_done = drain.engine.Done { project: "tienda", short: ".next/cache/webpack", bytes: 400 * MB, reason: "Cambió después de la revisión." }
+    let _ = s.take(.Finished { report: drain.engine.Report { kind: .Move, done: [done], skipped: [not_done], bytes: 900 * MB } })
+    out.push(inspect(s, "resultado"))
+    drain.app.update(mut s, .Go(.Held))
+    s.conflict = "h1"
+    out.push(inspect(s, "cuarentena"))
+    s.view.settings = drain.store.Settings { daily: true, notices: true }
+    drain.app.update(mut s, .Go(.Settings))
+    drain.app.update(mut s, .EditAlias { id: 1, now: "Trabajo" })
+    out.push(inspect(s, "ajustes"))
+    drain.app.update(mut s, .Go(.About))
+    out.push(inspect(s, "acerca de"))
+    let _ = s.take(.Broken { why: "No se pudieron abrir los datos." })
+    out.push(inspect(s, "error"))
+    if !out.is_empty() { provide { std.sys.Host } { std.sys.Stdio.eprintln(out) } }
+    assert out.is_empty()
+}
+
+priv fn anchor(found: bool, icon: (i32, i32, i32, i32), work: (i32, i32, i32, i32), scale: f32) -> drain.shell.Anchor {
+    drain.shell.Anchor { found, icon: drain.shell.Rect { left: icon.0, top: icon.1, right: icon.2, bottom: icon.3 }, work: drain.shell.Rect { left: work.0, top: work.1, right: work.2, bottom: work.3 }, scale }
+}
+
+test "el panel queda junto al icono y entero en pantalla a 100, 125 y 150 %" {
+    let (w, h) = (drain.look.W, drain.look.H)
+    for scale in [1.0f32, 1.25, 1.5] {
+        let bar = (48.0 * scale).to_i32()
+        // Barra abajo, icono cerca del borde derecho.
+        let (x, y, high) = drain.shell.place(anchor(true, (1700, 1080 - bar, 1724, 1080), (0, 0, 1920, 1080 - bar), scale), w, h)
+        let (right, bottom) = (1920.0 / scale, (1080 - bar).to_f32() / scale)
+        assert high == h && x >= 0.0 && x + w <= right - drain.shell.MARGIN + 0.01 && y + h <= bottom - drain.shell.MARGIN + 0.01 && y + h > bottom - drain.shell.MARGIN - 1.0
+        // Barra a la izquierda, en un segundo monitor con coordenadas negativas.
+        let (x2, y2, _) = drain.shell.place(anchor(true, (0 - 1910, 900, 0 - 1890, 920), (0 - 1920 + bar, 0, 0, 1080), scale), w, h)
+        assert x2 >= (0 - 1920 + bar).to_f32() / scale && x2 + w <= 0.0 && y2 >= 0.0 && y2 + h <= 1080.0 / scale
+        // Sin dato del icono: abajo a la derecha.
+        let (x3, y3, _) = drain.shell.place(anchor(false, (0, 0, 0, 0), (0, 0, 1920, 1080 - bar), scale), w, h)
+        assert (x3 + w - (right - drain.shell.MARGIN)).abs() < 0.01 && (y3 + h - (bottom - drain.shell.MARGIN)).abs() < 0.01
+    }
+    // Pantalla baja: el panel se achica en vez de salirse.
+    let (_, y, high) = drain.shell.place(anchor(true, (1200, 720, 1224, 768), (0, 0, 1366, 720), 1.5), w, h)
+    assert high < h && y >= 0.0 && y + high <= 480.0
+}
