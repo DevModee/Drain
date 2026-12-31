@@ -1,0 +1,586 @@
+/// Recorrido de las carpetas elegidas. Solo mira nombres y metadatos.
+/// Las listas se leen en paralelo y las decisiones se toman de a una, siempre en el mismo orden.
+namespace drain.scan
+
+/// Cambiarla vuelve a empezar las comparaciones: los tamaños dejan de medir lo mismo.
+pub const DETECTOR_VERSION: u64 = 1
+const MAX_ERRORS: u64 = 50
+/// Restos como `CACHEDIR.TAG` no merecen una fila propia.
+const NOISE: u64 = 16384
+/// Carpetas por tanda. Entre tandas se informa el avance y se atiende la cancelación.
+const TURN: u64 = 192
+/// Listas de carpetas en paralelo, como máximo.
+const LANES: u64 = 4
+
+@derive(std.Json)
+pub struct Root {
+    pub id: u64
+    pub path: str
+    pub kind: drain.rules.RootKind
+    /// Nombre local. Vacío si no tiene.
+    pub alias: str
+    pub volume: u64
+    pub file_id: u64
+}
+
+@derive(std.Json)
+pub struct Entry {
+    pub key: str
+    pub root_id: u64
+    pub path: str
+    pub short: str
+    pub kind: drain.rules.Kind
+    pub safety: drain.rules.Safety
+    pub tool: str
+    pub project: str
+    pub workspace: str
+    pub origin: str
+    pub estimated: bool
+    pub logical: u64
+    pub allocated: u64
+    pub files: u64
+    /// Bytes que se liberarían si se purga. Cero cuando no se pudo asegurar.
+    pub recoverable: u64
+    pub shared: u64
+    /// Última escritura, en milisegundos Unix.
+    pub newest: i64
+    pub complete: bool
+    pub evidence: str
+    /// Por qué un tipo que se puede mover quedó solo en diagnóstico.
+    pub blocked: str
+    pub movable: bool
+    pub print: Option<drain.tree.Print>
+}
+
+pub fn Entry.category(e: Entry) -> drain.rules.Category { e.kind.facts().category }
+/// Proyecto y copia de trabajo, si la fila es de una.
+pub fn Entry.owner(e: Entry) -> str { if e.workspace.is_empty() { e.project.clone() } else { "${e.project} · ${e.workspace}" } }
+pub fn Entry.drive(e: Entry) -> str { std.text.ascii_upper_str(e.path[0..2].clone()) }
+
+@derive(std.Json)
+pub struct Trouble { pub path: str, pub message: str }
+
+pub struct Input {
+    pub roots: Vec<Root>
+    pub exclusions: Vec<str>
+    /// Carpetas propias de Drain y del sistema.
+    pub skip: Vec<str>
+    pub quiet_ms: i64
+    pub now: i64
+}
+
+pub struct Output {
+    pub entries: Vec<Entry> = []
+    pub errors: Vec<Trouble> = []
+    pub error_count: u64 = 0
+    pub files: u64 = 0
+    pub dirs: u64 = 0
+    pub cancelled: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct Progress { pub files: u64 = 0, pub dirs: u64 = 0, pub bytes: u64 = 0, pub checking: bool = false }
+
+/// De quién es una rama. Los contextos la comparten por índice.
+struct Place {
+    origin: str = ""
+    estimated: bool = false
+    project: str = ""
+    project_path: str = ""
+    workspace: str = ""
+}
+
+/// Una fila en construcción.
+struct Acc {
+    root: u64
+    place: u64
+    kind: drain.rules.Kind
+    path: str
+    tool: str
+    evidence: str
+    blocked: str
+    files: Vec<(u64, u64, u64)> = []
+    newest: i64 = 0
+    incomplete: bool = false
+}
+
+@derive(Copy, Eq)
+enum Mode {
+    Free
+    MaybeTarget
+    Target { manifest: bool }
+    TargetChild { manifest: bool, triple: bool }
+    MaybeNext { config: bool }
+    NextDev
+    NextCache
+    MaybeModules
+    MaybeBlood
+    Agent(drain.rules.RootKind)
+    Opaque
+}
+
+const NONE: u64 = std.u64.MAX
+
+@derive(Copy)
+struct Ctx {
+    root: u64
+    mode: Mode = .Free
+    place: u64 = 0
+    /// Fila que recibe los archivos de esta rama.
+    sink: u64 = NONE
+    /// Copia de trabajo de un agente que contiene esta rama.
+    base: u64 = NONE
+}
+
+struct Task { path: str, ctx: Ctx }
+
+struct Listing { items: Vec<drain.os.Item> = [], code: i32 = 0 }
+
+struct Run {
+    places: Vec<Place> = []
+    accs: Vec<Acc> = []
+    tasks: Vec<Task> = []
+    /// Raíces, exclusiones y carpetas a saltear, en minúsculas.
+    roots: Map<str, u64>
+    skip: Set<str>
+    out: Output = Output {}
+    bytes: u64 = 0
+}
+
+priv fn low(path: str) -> str {
+    let p = std.text.lower(path)
+    if p.ends_with("\\") { p[0..p.len() - 1].clone() } else { p }
+}
+
+/// Nombres de una carpeta en minúsculas.
+struct Names { at: Map<str, u64> }
+
+priv fn Names.of(items: Vec<drain.os.Item>) -> Names {
+    let at: Map<str, u64> = Map.new()
+    for i in 0..items.len() { at.insert(std.text.lower(items[i].name), i) }
+    Names { at }
+}
+
+priv fn Names.file(n: Names, items: Vec<drain.os.Item>, name: str) -> bool {
+    if n.at.lookup(name) is .Some(i) { !items[i].is_dir() } else { false }
+}
+
+priv fn Names.dir(n: Names, items: Vec<drain.os.Item>, name: str) -> bool {
+    if n.at.lookup(name) is .Some(i) { items[i].is_dir() && !items[i].is_link() } else { false }
+}
+
+priv fn Names.any_file(n: Names, items: Vec<drain.os.Item>, names: [view str]) -> bool {
+    for x in names { if n.file(items, x.to_owned()) { return true } }
+    false
+}
+
+/// ¿Hay un archivo con alguna de esas terminaciones?
+priv fn Names.ends(n: Names, items: Vec<drain.os.Item>, ends: [view str]) -> bool {
+    for name in n.at.keys_view() {
+        for e in ends { if name.ends_with(e) && n.file(items, name) { return true } }
+    }
+    false
+}
+
+priv fn Names.dotnet(n: Names, items: Vec<drain.os.Item>) -> bool { n.ends(items, [".csproj", ".fsproj", ".vbproj"]) }
+
+/// Origen deducido solo por la ubicación. Se muestra como estimación.
+priv fn origin_from_path(path: str) -> str {
+    let p = "${low(path)}\\"
+    if p.contains("\\.t3\\worktrees\\") { "T3 Code" }
+    else if p.contains("\\.claude\\worktrees\\") { "Claude Code" }
+    else if p.contains("\\.codex\\worktrees\\") { "Codex" }
+    else { "" }
+}
+
+pub fn entry_key(path: str, kind: drain.rules.Kind) -> str { drain.os.sha("${low(path)}|$kind")[0..24].clone() }
+
+priv fn Run.place(mut r: Run, move p: Place) -> u64 {
+    r.places.push(move p)
+    r.places.len() - 1
+}
+
+priv fn Run.row(mut r: Run, ctx: Ctx, kind: drain.rules.Kind, path: str, evidence: str, tool: str = "", blocked: str = "") -> u64 {
+    r.accs.push(Acc { root: ctx.root, place: ctx.place, kind, path: path.clone(), tool: tool.clone(), evidence: evidence.clone(), blocked: blocked.clone() })
+    r.accs.len() - 1
+}
+
+priv fn Run.root_ctx(mut r: Run, input: Input, ix: u64) -> Ctx {
+    let kind = input.roots[ix].kind
+    let path = input.roots[ix].path.clone()
+    let origin = if kind is .Folder { origin_from_path(path) }
+        else if input.roots[ix].alias.is_empty() { kind.label().to_owned() }
+        else { input.roots[ix].alias.clone() }
+    let estimated = kind is .Folder && !origin.is_empty()
+    let ctx = Ctx { root: ix, place: r.place(Place { origin, estimated }) }
+    match kind {
+        .Folder | .T3 => {}
+        .Claude | .Codex => ctx.mode = .Agent(kind)
+        _ => {
+            let row: drain.rules.Kind = if kind is .Npm { .NpmCache } else if kind is .Pnpm { .PnpmStore } else { .PipCache }
+            ctx.mode = .Opaque
+            ctx.sink = r.row(ctx, row, path, "Carpeta que activaste como caché.")
+        }
+    }
+    ctx
+}
+
+priv fn Run.trouble(mut r: Run, path: str, ctx: Ctx, code: i32) {
+    r.out.error_count += 1
+    if ctx.sink != NONE { r.accs[ctx.sink].incomplete = true }
+    if ctx.base != NONE { r.accs[ctx.base].incomplete = true }
+    if r.out.errors.len() < MAX_ERRORS {
+        let message = match code {
+            5 => "Sin permiso de lectura"
+            2 | 3 => "Desapareció durante el análisis"
+            32 => "En uso por otro programa"
+            _ => "Error $code de Windows"
+        }
+        r.out.errors.push(Trouble { path: path.clone(), message })
+    }
+}
+
+priv fn read_dir(path: str) -> Listing needs { drain.os.Files } {
+    try {
+        let h = drain.os.open(path, .List)?
+        defer drain.os.close(h)
+        // Una raíz pudo convertirse en un enlace después de elegirla.
+        if drain.os.info(h)?.is_link() { return Listing {} }
+        Listing { items: drain.os.list(h)? }
+    } catch { drain.os.Fail { code } => Listing { code } }
+}
+
+/// Cargo.toml al lado y marcas de Cargo adentro, o solo las marcas.
+priv fn cargo_evidence(manifest: bool) -> str {
+    if manifest { "Cargo.toml al lado y marcas de Cargo en target." } else { "Marcas de Cargo adentro, sin Cargo.toml al lado." }
+}
+
+/// Fila del perfil de agente para ese hijo directo. Reúne los hijos del mismo tipo.
+priv fn Run.agent_row(mut r: Run, ctx: Ctx, kind: drain.rules.RootKind, name: str, dir: str, mut seen: Map<drain.rules.Kind, u64>) -> u64 {
+    let child = drain.rules.agent_child(kind, name)
+    if seen.lookup(child) is .Some(ix) { return ix }
+    let ix = r.row(ctx, child, dir, "Perfil que activaste. Se mide sin abrir archivos.", kind.label().to_owned())
+    seen.insert(child, ix)
+    ix
+}
+
+/// Ajusta el contexto según lo que hay adentro de `dir`.
+priv fn Run.enter(mut r: Run, dir: str, mut ctx: Ctx, items: Vec<drain.os.Item>, n: Names) needs { drain.os.Files, std.sys.Fs } {
+    match ctx.mode {
+        .MaybeTarget => ctx.mode = if n.any_file(items, [".rustc_info.json", "cachedir.tag"]) { .Target { manifest: true } } else { .Free }
+        .MaybeNext { config } => {
+            if config || n.any_file(items, ["build_id", "build-manifest.json", "trace"]) {
+                ctx.sink = r.row(ctx, .NextOutput, dir, "package.json y configuración o build de Next.js.")
+                ctx.mode = .NextDev
+            } else { ctx.mode = .Free }
+        }
+        .MaybeModules => {
+            if n.any_file(items, [".package-lock.json", ".modules.yaml", ".yarn-integrity"]) {
+                ctx.sink = r.row(ctx, .NodeModules, dir, "Registro de instalación adentro, sin package.json al lado.")
+                ctx.mode = .Opaque
+            } else { ctx.mode = .Free }
+        }
+        .MaybeBlood => {
+            if n.ends(items, [".exe", ".pdb", ".dll", ".lib", ".obj", ".ll"]) {
+                ctx.sink = r.row(ctx, .BloodOutput, dir, "package.blood al lado y binarios adentro.")
+                ctx.mode = .Opaque
+            } else { ctx.mode = .Free }
+        }
+        .TargetChild { manifest, triple } => {
+            let profile = n.dir(items, ".fingerprint") || n.dir(items, "incremental") || n.dir(items, "deps") || n.file(items, ".cargo-lock")
+            if profile {
+                ctx.sink = r.row(ctx, .CargoOutput, dir, cargo_evidence(manifest))
+                if !n.dir(items, "incremental") { ctx.mode = .Opaque }
+            } else if triple || !(n.dir(items, "debug") || n.dir(items, "release")) { ctx.mode = .Opaque }
+            return
+        }
+        _ => {}
+    }
+    if ctx.mode is .Target { manifest } {
+        ctx.sink = r.row(ctx, .CargoOther, dir, cargo_evidence(manifest))
+        return
+    }
+    if !(ctx.mode is .Free) { return }
+
+    let git = n.at.contains(".git")
+    if git || r.places[ctx.place].project.is_empty() {
+        let manifest = n.any_file(items, ["cargo.toml", "package.json", "build.gradle", "build.gradle.kts", "pyproject.toml", "package.blood"]) || n.dotnet(items)
+        if git || manifest {
+            let old = ctx.place
+            let p = Place { origin: r.places[old].origin.clone(), estimated: r.places[old].estimated, project: project_name(dir), project_path: dir.clone() }
+            if n.file(items, ".git") && worktree_of(dir) is .Some(owner) {
+                p.project = owner
+                p.workspace = drain.os.base_name(dir)
+            }
+            let copy = !p.workspace.is_empty() && !p.origin.is_empty()
+            ctx.place = r.place(move p)
+            if copy { ctx.base = r.row(ctx, .WorktreeCopy, dir, "Worktree de Git dentro de un origen de agentes.") }
+        }
+    }
+    if n.file(items, "pyvenv.cfg") {
+        ctx.sink = r.row(ctx, .PythonVenv, dir, "pyvenv.cfg adentro.")
+        ctx.mode = .Opaque
+    } else if n.file(items, ".rustc_info.json") {
+        ctx.mode = .Target { manifest: false }
+        ctx.sink = r.row(ctx, .CargoOther, dir, cargo_evidence(false))
+    } else if n.dir(items, "v1") && n.dir(items, "k2-std") {
+        ctx.sink = r.row(ctx, .BloodStore, dir, "Carpetas v1 y k2-std del almacén de Blood.")
+        ctx.mode = .Opaque
+    } else if n.file(items, "blood.exe") && drain.os.same(drain.os.base_name(dir), "bin") {
+        ctx.sink = r.row(ctx, .BloodToolchain, dir, "blood.exe adentro de bin.")
+        ctx.mode = .Opaque
+    }
+}
+
+/// Los módulos de Android se llaman todos `app`: la carpeta de arriba dice cuál es.
+priv fn project_name(dir: str) -> str {
+    let name = drain.os.base_name(dir)
+    if drain.os.same(name, "app") && drain.os.parent(dir) is .Some(up) && !up.ends_with("\\") { return "${drain.os.base_name(up)}/$name" }
+    name
+}
+
+/// Proyecto dueño de un worktree de Git, según su archivo `.git`.
+priv fn worktree_of(dir: str) -> Option<str> needs { drain.os.Files, std.sys.Fs } {
+    let .Some(target) = drain.gitindex.gitdir(dir) else { return .None }
+    // X\.git\worktrees\N
+    let .Some(list) = drain.os.parent(target) else { return .None }
+    let .Some(git) = drain.os.parent(list) else { return .None }
+    let .Some(owner) = drain.os.parent(git) else { return .None }
+    if drain.os.base_name(list) != "worktrees" || drain.os.base_name(git) != ".git" { return .None }
+    .Some(drain.os.base_name(owner))
+}
+
+/// Contexto de una subcarpeta. `.None` la saltea.
+priv fn Run.child(mut r: Run, dir: str, ctx: Ctx, items: Vec<drain.os.Item>, n: Names, name: str, path: str, mut agent: Map<drain.rules.Kind, u64>) -> Option<Ctx> {
+    let out = ctx
+    match ctx.mode {
+        .Opaque => {}
+        .Agent(kind) => {
+            if name == "worktrees" { out.mode = .Free }
+            else {
+                out.sink = r.agent_row(ctx, kind, name, dir, mut agent)
+                out.mode = .Opaque
+            }
+        }
+        .Target { manifest } => out.mode = .TargetChild { manifest, triple: false }
+        .TargetChild { manifest, .. } => {
+            let profile = ctx.sink != NONE && r.accs[ctx.sink].kind == .CargoOutput
+            if !profile { out.mode = .TargetChild { manifest, triple: true } }
+            else {
+                out.mode = .Opaque
+                if name == "incremental" {
+                    let why = if manifest { "" } else { "no hay Cargo.toml al lado: puede ser una carpeta compartida por varios proyectos" }
+                    out.sink = r.row(ctx, .CargoIncremental, path, cargo_evidence(manifest), "", why)
+                }
+            }
+        }
+        .NextDev => out.mode = if name == "cache" { .NextCache } else if name == "dev" { .NextDev } else { .Opaque }
+        .NextCache => {
+            out.mode = .Opaque
+            out.sink = if name == "webpack" { r.row(ctx, .NextWebpack, path, "Subcarpeta webpack de la caché de Next.js.") }
+                else if drain.rules.one_of(name, ["swc", "turbopack", "eslint"]) { r.row(ctx, .NextCompiler, path, "Subcarpeta conocida de la caché de Next.js.") }
+                else { r.row(ctx, .NextData, path, "Subcarpeta de datos en la caché de Next.js.") }
+        }
+        _ => {
+            if name == ".git" { return .None }
+            let package = n.file(items, "package.json")
+            if name == "target" && n.file(items, "cargo.toml") { out.mode = .MaybeTarget }
+            else if name == "node_modules" {
+                if package {
+                    let tool = if n.file(items, "pnpm-lock.yaml") { "pnpm" }
+                        else if n.file(items, "yarn.lock") { "Yarn" }
+                        else if n.any_file(items, ["bun.lock", "bun.lockb"]) { "Bun" }
+                        else { "npm" }
+                    out.sink = r.row(ctx, .NodeModules, path, "package.json al lado.", tool)
+                    out.mode = .Opaque
+                } else { out.mode = .MaybeModules }
+            }
+            else if name == ".next" && package {
+                let config = n.any_file(items, ["next.config.js", "next.config.mjs", "next.config.ts", "next.config.cjs"])
+                out.mode = .MaybeNext { config }
+            }
+            else if name == "build" && n.any_file(items, ["build.gradle", "build.gradle.kts"]) {
+                out.sink = r.row(ctx, .GradleBuild, path, "build.gradle al lado.")
+                out.mode = .Opaque
+            }
+            else if name == ".gradle" && n.any_file(items, ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]) {
+                out.sink = r.row(ctx, .GradleCache, path, "Proyecto de Gradle al lado.")
+                out.mode = .Opaque
+            }
+            else if drain.rules.one_of(name, ["bin", "obj"]) && n.dotnet(items) {
+                out.sink = r.row(ctx, .DotnetOutput, path, "Proyecto de .NET al lado.")
+                out.mode = .Opaque
+            }
+            else if drain.rules.one_of(name, ["build", "dist", "dist-release", "target", "out"]) && n.file(items, "package.blood") { out.mode = .MaybeBlood }
+            else if name == "worktrees" && r.places[ctx.place].origin.is_empty() {
+                let origin = origin_from_path(path)
+                if !origin.is_empty() {
+                    let p = Place { origin, estimated: true, project: r.places[ctx.place].project.clone(), project_path: r.places[ctx.place].project_path.clone() }
+                    out.place = r.place(move p)
+                }
+            }
+        }
+    }
+    .Some(out)
+}
+
+priv fn Run.visit(mut r: Run, input: Input, dir: str, at: Ctx, items: Vec<drain.os.Item>) needs { drain.os.Files, std.sys.Fs } {
+    r.out.dirs += 1
+    let ctx = at
+    // Adentro de una rama ya reconocida los nombres no cambian nada.
+    let opaque = ctx.mode is .Opaque
+    let names = if opaque { Names { at: Map.new() } } else { Names.of(items) }
+    if !opaque { r.enter(dir, mut ctx, items, names) }
+    let agent: Map<drain.rules.Kind, u64> = Map.new()
+    for item in items {
+        if item.is_link() { continue }
+        if item.is_dir() {
+            let path = drain.os.join(dir, item.name)
+            let key = low(path)
+            if r.skip.contains(key) { continue }
+            let name = std.text.lower(item.name)
+            if drain.rules.one_of(name, ["$$recycle.bin", "system volume information", ".drain-quarantine"]) { continue }
+            if item.odd { r.trouble(path, ctx, 1113); continue }
+            let next = if r.roots.lookup(key) is .Some(ix) { Option.Some(r.root_ctx(input, ix)) }
+                else { r.child(dir, ctx, items, names, name, path, mut agent) }
+            if next is .Some(c) { r.tasks.push(Task { path, ctx: c }) }
+        } else {
+            r.out.files += 1
+            let sink = if ctx.mode is .Agent(kind) { r.agent_row(ctx, kind, item.name, dir, mut agent) } else if ctx.sink != NONE { ctx.sink } else { ctx.base }
+            if sink != NONE {
+                r.bytes += item.allocated
+                if item.modified > r.accs[sink].newest { r.accs[sink].newest = item.modified }
+                r.accs[sink].files.push((item.id, item.size, item.allocated))
+            }
+        }
+    }
+}
+
+pub fn run(input: Input, cancel: std.sync.Atomic<u32>, progress: (Progress) -> ()) -> Output needs { drain.os.Files, std.sys.Fs, std.tasks.Tasks } {
+    let r = Run { roots: Map.new(), skip: Set.new() }
+    for i in 0..input.roots.len() { r.roots.insert(low(input.roots[i].path), i) }
+    for p in input.exclusions { let _ = r.skip.insert(low(p)) }
+    for p in input.skip { let _ = r.skip.insert(low(p)) }
+    // Una raíz contenida en otra se recorre una sola vez, desde la de afuera.
+    for i in 0..input.roots.len() {
+        let path = input.roots[i].path.clone()
+        let nested = for o in 0..input.roots.len() { if o != i && drain.os.within(path, input.roots[o].path) { break true } } else { false }
+        let excluded = for e in input.exclusions { if drain.os.within(path, e) { break true } } else { false }
+        // Adentro de otra raíz puede quedar en una rama que el recorrido no visita, como `.git`.
+        if excluded || (nested && !"${low(path)}\\".contains("\\.git\\")) { continue }
+        let ctx = r.root_ctx(input, i)
+        r.tasks.push(Task { path, ctx })
+    }
+    while !r.tasks.is_empty() {
+        if cancel.load(.Relaxed) != 0 { r.out.cancelled = true; return move r.out }
+        let from = if r.tasks.len() > TURN { r.tasks.len() - TURN } else { 0 }
+        let lanes: Vec<Vec<str>> = []
+        for _ in 0..LANES { lanes.push([]) }
+        let turn: Vec<Task> = []
+        while r.tasks.len() > from {
+            let t = r.tasks.pop() catch { NotFound { .. } => break }
+            lanes[turn.len() % LANES].push(t.path.clone())
+            turn.push(move t)
+        }
+        let read = std.tasks.par_map(lanes) { paths =>
+            let got: Vec<Listing> = []
+            for p in paths { got.push(read_dir(p)) }
+            got
+        }
+        for i in 0..turn.len() {
+            let (lane, at) = (i % LANES, i / LANES)
+            if read[lane][at].code != 0 { r.trouble(turn[i].path, turn[i].ctx, read[lane][at].code) }
+            else { r.visit(input, turn[i].path, turn[i].ctx, read[lane][at].items) }
+        }
+        progress(Progress { files: r.out.files, dirs: r.out.dirs, bytes: r.bytes })
+    }
+    progress(Progress { files: r.out.files, dirs: r.out.dirs, bytes: r.bytes, checking: true })
+    // Orden fijo: un archivo con varios enlaces duros siempre queda en la misma fila.
+    let accs = std.mem.take(mut r.accs)
+    let order: Vec<u64> = []
+    for i in 0..accs.len() { order.push(i) }
+    order.sort_by { a, b =>
+        let c = std.text.cmp(accs[a].path, accs[b].path)
+        if c == .Equal { accs[a].kind.cmp(accs[b].kind) } else { c }
+    }
+    let seen: Set<(u64, u64)> = Set.new()
+    for ix in order {
+        if cancel.load(.Relaxed) != 0 {
+            r.out.cancelled = true
+            r.out.entries.clear()
+            break
+        }
+        if finish(accs[ix], r.places[accs[ix].place], input, mut seen) is .Some(e) { r.out.entries.push(move e) }
+    }
+    move r.out
+}
+
+priv fn finish(a: Acc, p: Place, input: Input, mut seen: Set<(u64, u64)>) -> Option<Entry> needs { drain.os.Files, std.sys.Fs } {
+    let root = input.roots[a.root]
+    let logical: u64 = 0
+    let allocated: u64 = 0
+    let files: u64 = 0
+    for (id, size, disk) in a.files {
+        if id == 0 || seen.insert((root.volume, id)) {
+            logical += size
+            allocated += disk
+            files += 1
+        }
+    }
+    let movable = a.kind.movable()
+    if files == 0 || (allocated < NOISE && !movable) { return .None }
+    let f = a.kind.facts()
+    let e = Entry {
+        key: entry_key(a.path, a.kind)
+        root_id: root.id
+        path: a.path.clone()
+        // Las filas de un perfil comparten carpeta: las distingue qué guardan.
+        short: if a.kind is .AgentCache | .AgentLogs | .AgentSessions | .AgentOther { f.title.to_owned() } else { short_path(a.path, p) }
+        kind: a.kind
+        safety: f.safety
+        tool: if !a.tool.is_empty() { a.tool.clone() } else if f.tool.is_empty() { "Git" } else { f.tool.to_owned() }
+        project: p.project.clone()
+        workspace: p.workspace.clone()
+        origin: p.origin.clone()
+        estimated: p.estimated
+        logical
+        allocated
+        files
+        recoverable: 0
+        shared: 0
+        newest: drain.os.unix_ms(a.newest)
+        complete: !a.incomplete
+        evidence: a.evidence.clone()
+        blocked: ""
+        movable: false
+        print: .None
+    }
+    if movable {
+        let why = if !a.blocked.is_empty() { a.blocked.clone() }
+            else if a.incomplete { "no se pudo leer completa" }
+            else {
+                try {
+                    let c = drain.tree.check(a.path, a.kind, input.quiet_ms, input.now, false)?
+                    drain.os.close(c.handle)
+                    e.recoverable = c.recoverable
+                    e.shared = c.shared
+                    e.print = .Some(c.print)
+                    e.movable = true
+                    ""
+                } catch { drain.tree.Blocked { why } => why }
+            }
+        if !why.is_empty() {
+            e.safety = .Review
+            e.blocked = why
+        }
+    }
+    .Some(e)
+}
+
+priv fn short_path(path: str, p: Place) -> str {
+    if p.project_path.is_empty() { return drain.os.base_name(path) }
+    if drain.os.same(path, p.project_path) { return "copia de trabajo" }
+    if !drain.os.within(path, p.project_path) { return drain.os.base_name(path) }
+    let rel = path[p.project_path.len() + 1..].clone()
+    rel.replace("\\", "/")
+}
