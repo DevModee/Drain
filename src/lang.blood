@@ -25,7 +25,8 @@ pub fn Lang.say(l: Lang, s: str) -> str {
 }
 
 /// `*` stands for the part that varies.
-pub const SPANISH: [(str, str); 220] = [
+pub const SPANISH: [(str, str); 221] = [
+    ("it was stopped before reaching it", "se detuvo antes de llegar a esta")
     ("Projects", "Proyectos")
     ("Windows could not create an identifier.", "Windows no pudo generar un identificador.")
     ("Could not create the data folder.", "No se pudo crear la carpeta de datos.")

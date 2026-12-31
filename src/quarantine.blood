@@ -270,8 +270,8 @@ pub fn cannot_purge(h: drain.store.Held) -> str needs { drain.os.Files, std.sys.
     } catch { drain.tree.Blocked { why } => why }
 }
 
-/// Deletes a verified item. Returns the bytes whose last link was removed.
-pub fn purge(mut s: drain.store.Store, mut h: drain.store.Held, fault: Fault) -> u64 needs { drain.os.Files, std.sys.Fs } fails { drain.tree.Blocked } {
+/// Deletes a verified item. Returns the bytes whose last link was removed. `tally` grows with each file.
+pub fn purge(mut s: drain.store.Store, mut h: drain.store.Held, tally: std.sync.Atomic<u64>, fault: Fault) -> u64 needs { drain.os.Files, std.sys.Fs, std.tasks.Tasks } fails { drain.tree.Blocked } {
     let (handle, tree) = verify(h)?
     h.state = .Purging
     save(mut s, h) catch { b => { drain.os.close(handle); fail drain.tree.Blocked { why: b.why } } }
@@ -279,7 +279,7 @@ pub fn purge(mut s: drain.store.Store, mut h: drain.store.Held, fault: Fault) ->
     for i in 0..tree.files.len() { known.insert(tree.files[i].rel.clone(), i) }
     let freed: u64 = 0
     let why = try {
-        purge_dir(handle, "", tree, known, h.kind.bulky(), mut freed, fault)?
+        purge_dir(handle, "", tree, known, h.kind.bulky(), fault == .None, tally, mut freed, fault)?
         drain.os.delete(handle)?
         ""
     } catch {
@@ -298,8 +298,28 @@ pub fn purge(mut s: drain.store.Store, mut h: drain.store.Held, fault: Fault) ->
     freed
 }
 
-priv fn purge_dir(dir: drain.os.Handle, prefix: str, tree: drain.tree.Tree, known: Map<str, u64>, quick: bool, mut freed: u64, fault: Fault) needs { drain.os.Files } fails { drain.tree.Blocked } {
+/// Threads that delete at once. The wait is for the disk, not for the processor.
+const LANES: u64 = 4
+
+/// Empties a folder. With `spread`, the first level that has enough entries is split over several
+/// threads, and each one only touches its part.
+priv fn purge_dir(dir: drain.os.Handle, prefix: str, tree: drain.tree.Tree, known: Map<str, u64>, quick: bool, spread: bool, tally: std.sync.Atomic<u64>, mut freed: u64, fault: Fault) needs { drain.os.Files, std.tasks.Tasks } fails { drain.tree.Blocked } {
     let items = drain.os.list(dir) catch { f => { fail drain.tree.Blocked { why: f.text() } } }
+    if !spread || items.len() < LANES * 2 { purge_items(dir, items, prefix, tree, known, quick, spread, tally, mut freed, fault)?; return }
+    let lanes: Vec<Vec<drain.os.Item>> = []
+    for _ in 0..LANES { lanes.push([]) }
+    for i in 0..items.len() { lanes[i % LANES].push(items[i].clone()) }
+    let ends = std.tasks.par_map(lanes) { part =>
+        let n: u64 = 0
+        let why = try { purge_items(dir, part, prefix, tree, known, quick, false, tally, mut n, .None)?; "" } catch { drain.tree.Blocked { why } => why }
+        (n, why)
+    }
+    let first = ""
+    for (n, why) in ends { freed += n; if first.is_empty() { first = why.clone() } }
+    if !first.is_empty() { stop(first)? }
+}
+
+priv fn purge_items(dir: drain.os.Handle, items: Vec<drain.os.Item>, prefix: str, tree: drain.tree.Tree, known: Map<str, u64>, quick: bool, spread: bool, tally: std.sync.Atomic<u64>, mut freed: u64, fault: Fault) needs { drain.os.Files, std.tasks.Tasks } fails { drain.tree.Blocked } {
     for item in items {
         let rel = if prefix.is_empty() { item.name.clone() } else { "$prefix\\${item.name}" }
         let access: drain.os.Access = if item.is_dir() { .Move } else { .Delete }
@@ -307,7 +327,7 @@ priv fn purge_dir(dir: drain.os.Handle, prefix: str, tree: drain.tree.Tree, know
         defer drain.os.close(child)
         let info = drain.os.info(child) catch { f => { fail drain.tree.Blocked { why: f.text() } } }
         if info.is_link() { stop("a link appeared")? }
-        if info.is_dir() { purge_dir(child, rel, tree, known, quick, mut freed, fault)? }
+        if info.is_dir() { purge_dir(child, rel, tree, known, quick, spread, tally, mut freed, fault)? }
         else {
             // The listing of a folder can lag behind on the size and date of a file with
             // several hard links. The identity does not change.
@@ -315,7 +335,7 @@ priv fn purge_dir(dir: drain.os.Handle, prefix: str, tree: drain.tree.Tree, know
             if !same { stop("a file appeared that was not recorded")? }
         }
         drain.os.delete(child) catch { f => { fail drain.tree.Blocked { why: "a file could not be deleted (${f.text()})" } } }
-        if !info.is_dir() && info.links <= 1 { freed += info.allocated }
+        if !info.is_dir() && info.links <= 1 { freed += info.allocated; let _ = tally.fetch_add(info.allocated, .Relaxed) }
         if fault == .MidPurge { stop(CUT)? }
     }
 }

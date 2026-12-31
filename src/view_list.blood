@@ -259,11 +259,43 @@ priv fn consequences(l: drain.lang.Lang, items: Vec<drain.engine.Item>, mut v: u
     if packages > 0 { note(mut v, "n4", .Layers, drain.look.LAVENDER, l.t("npm downloads its packages again when it needs them.", "npm vuelve a descargar los paquetes cuando los necesita.")) }
 }
 
-pub fn review(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
-    let .Some(p) = s.plan else { return }
+/// The operation as it goes. The panel can close: the work does not depend on it.
+priv fn running(s: drain.app.State, p: drain.engine.Plan, mut v: ui.View<drain.app.Msg>) {
     let l = s.lang()
     let purge = p.kind == .Purge
-    let running = s.busy != .No
+    drain.view.header(l, mut v, if purge { l.t("Freeing space", "Liberando espacio") } else { l.t("Moving to quarantine", "Moviendo a la cuarentena") }, "")
+    drain.look.gap(mut v, "h0", 4.0)
+    let at = if purge { std.num.max(s.freeing, s.step.bytes) } else { s.step.bytes }
+    drain.view.big(l, mut v, at)
+    let done = "${drain.text.count(l, s.step.done)} ${l.t("of", "de")} ${drain.text.folders(l, s.step.total)}"
+    drain.look.text(mut v, "sub", "${l.t("of", "de")} ${drain.text.size(l, p.bytes)} · $done", 12.5, drain.look.MEDIUM, drain.look.SOFT)
+    drain.look.gap(mut v, "h1", 9.0)
+    let part = if p.bytes == 0 { 0.0 } else { std.num.clamp((std.num.max(at, s.step.passed).to_f64() / p.bytes.to_f64()).to_f32(), 0.0, 1.0) }
+    v.stack("bar", ui.Box { h: drain.look.fixed(6.0) }) { mut v =>
+        let track = v.style(ui.Style { radius: 3.0, bg: .Some(drain.look.wash(0xFFFFFF, 0.14)) })
+        v.rect("t", ui.Box { w: .Fill, h: .Fill, style: track })
+        let fill = v.style(ui.Style { radius: 3.0, bg: .Some(drain.look.rgb(drain.look.HOT)) })
+        v.rect("f", ui.Box { w: drain.look.fixed(std.num.max(drain.look.IN * part, 6.0)), h: .Fill, style: fill })
+    }
+    v.decorative()
+    v.col("orb-box", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+        drain.orb.draw(mut v, "orb", 58, 28, 8.5, drain.orb.Orb { ms: s.phase, files: 10_000, out: purge, gone: if purge { part } else { 0.0 } })
+        let name = drain.look.middle(mut v, if s.stopping { l.t("Stopping after ${s.step.name}", "Frenando después de ${s.step.name}") } else { s.step.name.clone() }, 13.0, drain.look.SEMI, 330.0)
+        drain.look.text(mut v, "n", name, 13.0, drain.look.SEMI, drain.look.TEXT)
+    }
+    drain.look.para(mut v, "bg", l.t("You can close this panel. Drain keeps going in the background and tells you when it is done.", "Podés cerrar este panel. Drain sigue en segundo plano y te avisa cuando termina."), 12.0, drain.look.DIM)
+    drain.look.gap(mut v, "g2", 10.0)
+    v.row("act", ui.Box { gap: 9.0 }) { mut v =>
+        drain.look.button(mut v, "stop", if s.stopping { l.t("Stopping", "Frenando") } else { l.t("Stop", "Frenar") }, if s.stopping { .Off } else { .Plain }, 110.0, .StopRun)
+        drain.look.button(mut v, "hide", l.t("Keep going in background", "Seguir en segundo plano"), .Primary, 0.0, .Back)
+    }
+}
+
+pub fn review(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
+    let .Some(p) = s.plan else { return }
+    if s.running() { running(s, p, mut v); return }
+    let l = s.lang()
+    let purge = p.kind == .Purge
     let list = drain.app.cards(p.items)
     drain.view.header(l, mut v, if purge { l.t("Delete for good", "Borrar para siempre") } else { l.t("Review before cleaning", "Revisar antes de limpiar") }, "")
     drain.view.messages(s, mut v)
@@ -296,11 +328,10 @@ pub fn review(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
         drain.look.gap(mut v, "g3", 8.0)
     }
     v.row("act", ui.Box { gap: 9.0 }) { mut v =>
-        drain.look.button(mut v, "no", l.t("Cancel", "Cancelar"), if running { .Off } else { .Plain }, 110.0, .Back)
-        let ready = p.count > 0 && !running && (!purge || s.understood)
+        drain.look.button(mut v, "no", l.t("Cancel", "Cancelar"), .Plain, 110.0, .Back)
+        let ready = p.count > 0 && (!purge || s.understood)
         let n = drain.text.folders(l, p.count)
-        let label = if running { if purge { l.t("Deleting", "Borrando") } else { l.t("Moving", "Moviendo") } }
-            else if p.count == 0 { l.t("Nothing to clean", "Nada para limpiar") }
+        let label = if p.count == 0 { l.t("Nothing to clean", "Nada para limpiar") }
             else if purge { l.t("Delete $n", "Borrar $n") } else { l.t("Clean $n", "Limpiar $n") }
         drain.look.button(mut v, "yes", label, if !ready { .Off } else if purge { .Danger } else { .Primary }, 0.0, .Confirm)
     }

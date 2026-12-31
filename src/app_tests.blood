@@ -185,8 +185,14 @@ test "moving asks for a plan and is confirmed only once" {
     drain.app.update(mut s, .Confirm)
     drain.app.update(mut s, .Confirm)
     assert asked(mut s) == 1 && s.busy == .Moving
-    // While an operation runs you cannot leave or start another.
-    assert s.back() && s.screen == .Review
+    // While it runs, going back closes the panel and the work goes on.
+    assert !s.back() && s.screen == .Review && s.busy == .Moving && !s.holds()
+    let _ = s.take(.Step { at: drain.engine.Step { done: 3, total: 9, bytes: 40, passed: 50, name: "vein" } })
+    assert s.step.done == 3
+    // Stopping is requested once.
+    drain.app.update(mut s, .StopRun)
+    drain.app.update(mut s, .StopRun)
+    assert asked(mut s) == 1 && s.stopping
     drain.app.update(mut s, .Scan)
     assert asked(mut s) == 0 && !s.scanning
     let _ = s.take(.Finished { report: drain.engine.Report { kind: .Move, bytes: 900 * MB } })
@@ -297,8 +303,14 @@ priv fn inspect_all(lang: drain.lang.Lang) -> str {
     out.push(inspect(s, "sin resultados"))
     let _ = s.take(.Planned { plan: plan(.Move) })
     out.push(inspect(s, "revisión"))
+    s.busy = .Moving
+    out.push(inspect(s, "moving"))
+    s.busy = .No
     let _ = s.take(.Planned { plan: plan(.Purge) })
     out.push(inspect(s, "vaciado"))
+    s.busy = .Purging
+    out.push(inspect(s, "deleting"))
+    s.busy = .No
     let done = plan(.Move).items[0].clone()
     let not_done = plan(.Move).items[1].clone()
     let _ = s.take(.Finished { report: drain.engine.Report { kind: .Move, done: [done], skipped: [not_done], bytes: 900 * MB } })
@@ -347,4 +359,21 @@ test "the panel stays next to the icon and whole on screen at 100, 125 and 150 %
     // Short screen: the panel shrinks instead of going off it.
     let (_, y, high) = drain.shell.place(anchor(true, (1200, 720, 1224, 768), (0, 0, 1366, 720), 1.5), w, h)
     assert high < h && y >= 0.0 && y + high <= 480.0
+}
+
+test "the orb keeps its shape, turns with time and shows files only once there are some" {
+    let a = drain.orb.frame(54, 26, drain.orb.Orb { ms: 1_000, files: 0 })
+    assert a.len() == 26
+    for line in a { assert line.len() == 54 }
+    assert std.text.trim(a[0]).is_empty() && !std.text.trim(a[13]).is_empty()
+    let b = drain.orb.frame(54, 26, drain.orb.Orb { ms: 1_000, files: 0 })
+    let c = drain.orb.frame(54, 26, drain.orb.Orb { ms: 1_400, files: 0 })
+    let d = drain.orb.frame(54, 26, drain.orb.Orb { ms: 1_000, files: 100_000 })
+    assert a[13] == b[13] && a[13] != c[13]
+    assert std.text.join(a, "") != std.text.join(d, "")
+    // What was deleted leaves holes.
+    let e = drain.orb.frame(54, 26, drain.orb.Orb { ms: 1_000, gone: 0.9 })
+    assert std.text.join(e, "").replace(" ", "").len() * 2 < std.text.join(a, "").replace(" ", "").len()
+    // Hours later it still fits.
+    assert drain.orb.frame(18, 9, drain.orb.Orb { ms: 90_000_000, files: 3_000_000 }).len() == 9
 }

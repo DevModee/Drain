@@ -135,7 +135,7 @@ pub fn movable(g: drain.engine.Engine) -> Vec<str> needs { drain.os.Files, std.s
 /// Moves what `caches` returns.
 pub fn move_all(mut g: drain.engine.Engine) -> drain.engine.Report needs { drain.os.Files, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { drain.store.Problem } {
     let p = g.plan_move(caches(g), now())?
-    g.run_move(p.id, now())?
+    g.run_move(p.id, now(), drain.fixture.go(), { _ => () })?
 }
 
 /// Number of items still in the quarantine folder.
@@ -143,3 +143,6 @@ pub fn slots(r: str) -> u64 needs { std.sys.Fs } {
     let names = std.sys.Fs.list("$r\\datos\\quarantine") catch { std.sys.IoError { .. } => [] }
     names.len()
 }
+
+/// A switch nobody turns off.
+pub fn go() -> std.sync.Atomic<u32> { std.sync.Atomic.new(0u32) }

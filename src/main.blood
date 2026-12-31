@@ -10,6 +10,8 @@ priv enum Win { Panel }
 const WARM_MS: u64 = 30_000
 /// A click on the icon first takes the focus from the panel. Within this time, the click closes it.
 const SAME_CLICK_MS: u64 = 350
+/// Time between two frames of the orb.
+const ORB_MS: u64 = 66
 
 struct Options {
     /// Start without showing the panel.
@@ -79,9 +81,10 @@ pub fn main() -> u8 {
         let jobs = std.sync.Channel.unbounded<drain.work.Job>()
         let events = std.sync.Channel.unbounded<drain.work.Event>()
         let cancel = std.sync.Atomic.new(0u32)
+        let tally = std.sync.Atomic.new(0u64)
         scope {
-            let worker = fork { drain.work.run(c, jobs, events, cancel) }
-            run(o, jobs, events, cancel)
+            let worker = fork { drain.work.run(c, jobs, events, cancel, tally) }
+            run(o, jobs, events, cancel, tally)
             // The scan is cut short. A file operation finishes its step.
             cancel.store(1, .Relaxed)
             jobs.close()
@@ -116,9 +119,26 @@ priv fn Live.show(mut l: Live) needs { drain.shell.Win } {
 
 priv fn tip(s: drain.app.State) -> str {
     let l = s.lang()
+    if s.running() { return "Drain · ${doing(s)}" }
     if s.scanning { return "Drain · ${l.t("Scanning", "Buscando")}" }
     if s.view.results is .Some(r) { return "Drain · ${drain.text.size(l, r.cleanable)} ${l.t("to clean", "para limpiar")}" }
     "Drain"
+}
+
+/// What is running, for the tray and its notices.
+priv fn doing(s: drain.app.State) -> str {
+    let l = s.lang()
+    let count = "${drain.text.count(l, s.step.done)} ${l.t("of", "de")} ${drain.text.count(l, s.step.total)}"
+    if s.busy == .Purging { "${l.t("Deleting", "Borrando")} $count" } else { "${l.t("Moving", "Moviendo")} $count" }
+}
+
+/// Notice for an operation that ended with the panel closed.
+priv fn ended(l: drain.lang.Lang, r: drain.engine.Report) -> str {
+    let size = drain.text.size(l, r.bytes)
+    let left = if r.skipped.is_empty() { "" } else { " ${l.t("Skipped:", "Sin tocar:")} ${drain.text.folders(l, r.skipped.len())}." }
+    if r.done.is_empty() { l.t("Nothing changed. Open Drain to see why.", "No se cambió nada. Abrí Drain para ver el motivo.") }
+    else if r.kind == .Purge { "${l.t("Done. $size freed.", "Listo. Se liberaron $size.")}$left" }
+    else { "${l.t("$size moved to quarantine. Open Drain to free the space.", "$size en cuarentena. Abrí Drain para liberar el espacio.")}$left" }
 }
 
 /// Notice for the first scan when the panel was closed meanwhile.
@@ -130,7 +150,7 @@ priv fn found(l: drain.lang.Lang, bytes: u64) -> str {
 /// Menu of the icon. The numbers are the actions of `chosen`.
 priv fn menu(s: drain.app.State) -> i32 needs { drain.shell.Win } {
     let l = s.lang()
-    let scan = if s.scanning { l.t("3\tCancel the scan", "3\tCancelar la búsqueda") } else { l.t("2\tScan now", "2\tBuscar ahora") }
+    let scan = if s.running() { l.t("3\tStop after this folder", "3\tFrenar después de esta carpeta") } else if s.scanning { l.t("3\tCancel the scan", "3\tCancelar la búsqueda") } else { l.t("2\tScan now", "2\tBuscar ahora") }
     let daily = if !s.view.settings.daily { "" } else if s.view.settings.paused { l.t("\n4\tResume the daily scan", "\n4\tReanudar la búsqueda diaria") } else { l.t("\n4\tPause the daily scan", "\n4\tPausar la búsqueda diaria") }
     drain.shell.menu("${l.t("1\tOpen", "1\tAbrir")}\n$scan$daily\n${l.t("5\tSettings", "5\tAjustes")}\n\n${l.t("6\tExit", "6\tSalir")}")
 }
@@ -148,7 +168,7 @@ priv fn Live.work(mut l: Live, jobs: std.sync.Channel<drain.work.Job>, cancel: s
     for t in todo {
         match t {
             .Ask(job) => {
-                if job is .Scan { cancel.store(0, .Relaxed) }
+                if job is .Scan | .Run { .. } { cancel.store(0, .Relaxed) }
                 let _ = jobs.send(job.clone())
             }
             .StopScan => cancel.store(1, .Relaxed)
@@ -184,7 +204,7 @@ priv fn upload(old: Map<str, drain.app.Logo>, mut sh: ui.Window, scale: f32) -> 
     out
 }
 
-priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync.Channel<drain.work.Event>, cancel: std.sync.Atomic<u32>) needs { drain.shell.Win, std.sys.Fs, std.sys.Clock, ui.WindowHost, ui.desktop.Host } {
+priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync.Channel<drain.work.Event>, cancel: std.sync.Atomic<u32>, tally: std.sync.Atomic<u64>) needs { drain.shell.Win, std.sys.Fs, std.sys.Clock, ui.WindowHost, ui.desktop.Host } {
     if !o.trace.is_empty() { std.sys.write_text(o.trace, "") catch { std.sys.IoError { .. } => return } }
     let r = ui.app.Runner.open<Win, drain.app.Msg>()
     r.set_quit_policy(.Explicit)
@@ -202,6 +222,9 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
     let moving_until: u64 = 0
     // The first scan finished with the panel closed: it has to be announced.
     let newly = false
+    let turned_at: u64 = 0
+    // Already said that the work goes on with the panel closed.
+    let told = false
     // Scale the logos were drawn for. Zero while there are none.
     let logo_scale: f32 = 0.0
     if !o.tray { l.show(); opening = true }
@@ -225,6 +248,7 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
                 newly = false
                 drain.shell.notice("Drain", found(view.settings.lang, first.cleanable))
             }
+            if event is .Finished { report } && !l.open { drain.shell.notice("Drain", ended(l.s.lang(), report)) }
             let path = l.s.take(event.clone())
             if !path.is_empty() { ui.desktop.reveal_file(path) catch { f => { l.s.error = l.s.lang().t("Could not open File Explorer ($f).", "No se pudo abrir el Explorador ($f).") } } }
         }
@@ -240,13 +264,18 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
             if choice == 6 { break }
             if choice == 1 { l.show(); opening = true }
             if choice == 2 { drain.app.update(mut l.s, .Scan) }
-            if choice == 3 { drain.app.update(mut l.s, .StopScan) }
+            if choice == 3 { drain.app.update(mut l.s, if l.s.running() { .StopRun } else { .StopScan }) }
             if choice == 4 { drain.app.update(mut l.s, .Paused) }
             if choice == 5 { l.show(); drain.app.update(mut l.s, .Go(.Settings)) }
             dirty = true
         }
         if (e & drain.shell.SCREEN) != 0 && l.open { l.open = false; l.show(); dirty = true }
         l.work(jobs, cancel)
+        if !l.s.running() { told = false }
+        else if !l.open && !told {
+            told = true
+            drain.shell.notice(doing(l.s), l.s.lang().t("Drain keeps going in the background and tells you when it is done.", "Drain sigue en segundo plano y te avisa cuando termina."))
+        }
         let now_tip = tip(l.s)
         if now_tip != shown || (e & drain.shell.THEME) != 0 { shown = now_tip; let _ = drain.shell.icon(shown); l.still = drain.shell.reduced_motion() }
         if !l.open && l.warm && ms - hidden_at >= WARM_MS { l.warm = false }
@@ -257,8 +286,11 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
         if now / 60_000 != l.s.now / 60_000 { dirty = true }
         l.s.now = now
         if l.s.screen != screen { screen = l.s.screen; moving_until = ms + 260 }
+        let turning = l.open && !l.still && l.s.working()
+        if turning && ms - turned_at >= ORB_MS { l.s.phase = ms; turned_at = ms; dirty = true }
+        if l.open && l.s.busy == .Purging { l.s.freeing = tally.load(.Relaxed) }
         if dirty || ms < moving_until { r.invalidate_all(); r.wake_now() }
-        r.set_idle_wait_ms(if l.open { 5000 } else if l.warm { std.num.max(WARM_MS - std.num.min(ms - hidden_at, WARM_MS), 50) } else { 1 })
+        r.set_idle_wait_ms(if turning { ORB_MS } else if l.open { 5000 } else if l.warm { std.num.max(WARM_MS - std.num.min(ms - hidden_at, WARM_MS), 50) } else { 1 })
         let was_open = l.open
         if !r.next(mut l, { l, mut sh =>
             if l.warm {

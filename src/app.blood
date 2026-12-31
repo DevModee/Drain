@@ -25,6 +25,7 @@ pub enum Msg {
     Go(Screen)
     Scan
     StopScan
+    StopRun
     Show(Tab)
     Drive(str)
     OpenTools
@@ -120,6 +121,7 @@ pub struct State {
     pub stopping: bool = false
     pub progress: drain.scan.Progress = drain.scan.Progress {}
     pub busy: Busy = .No
+    pub step: drain.engine.Step = drain.engine.Step {}
     pub error: str = ""
     // Lista
     pub tab: Tab = .Clean
@@ -151,6 +153,10 @@ pub struct State {
     /// The first scan was already requested: it starts by itself once.
     pub started: bool = false
     pub todo: Vec<Todo> = []
+    /// Clock of the orb, in milliseconds. It only moves while Drain works and the panel is open.
+    pub phase: u64 = 0
+    /// Bytes really freed by the deletion in progress, file by file.
+    pub freeing: u64 = 0
     /// Empty until the window can hold images.
     pub logos: Map<str, Logo> = Map.new()
 }
@@ -169,8 +175,14 @@ pub fn has(list: Vec<str>, id: str) -> bool { for x in list { if x == id { retur
 
 priv fn State.ask(mut s: State, move job: drain.work.Job) { s.todo.push(Todo.Ask(move job)) }
 
-/// The window does not hide by itself while there is something to confirm or in progress.
-pub fn State.holds(s: State) -> bool { s.screen == .Review || s.busy != .No }
+/// Something is running and the orb turns.
+pub fn State.working(s: State) -> bool { s.scanning || s.busy != .No }
+
+/// Files are moving or being deleted. It goes on with the panel closed.
+pub fn State.running(s: State) -> bool { s.busy is .Moving | .Purging }
+
+/// The window does not hide by itself while there is something to confirm.
+pub fn State.holds(s: State) -> bool { !s.running() && (s.screen == .Review || s.busy != .No) }
 
 priv fn State.go(mut s: State, to: Screen) {
     s.fade = s.screen != to
@@ -185,6 +197,8 @@ priv fn State.settings(mut s: State, to: drain.store.Settings) { s.ask(.SetSetti
 
 /// Goes back one step. `false` if it was already at home and the window should hide.
 pub fn State.back(mut s: State) -> bool {
+    // The panel closes and the work goes on.
+    if s.running() { return false }
     if s.busy != .No { return true }
     if s.tools_open { s.tools_open = false; return true }
     let to: Screen = match s.screen {
@@ -213,6 +227,7 @@ pub fn update(mut s: State, move m: Msg) {
         .Go(to) => s.go(to)
         .Scan => s.scan()
         .StopScan => if s.scanning && !s.stopping { s.stopping = true; s.todo.push(.StopScan) }
+        .StopRun => if s.running() && !s.stopping { s.stopping = true; s.todo.push(.StopScan) }
         .Show(tab) => { s.tab = tab; s.refilter() }
         .Drive(d) => { s.drive = if s.drive == d { "" } else { d }; s.refilter() }
         .OpenTools => { s.tools_open = !s.tools_open }
@@ -244,6 +259,9 @@ pub fn update(mut s: State, move m: Msg) {
             if p.count == 0 || (p.kind == .Purge && !s.understood) { return }
             let (plan, kind) = (p.id.clone(), p.kind)
             s.busy = if kind == .Move { .Moving } else { .Purging }
+            s.stopping = false
+            s.freeing = 0
+            s.step = drain.engine.Step { total: p.count }
             s.ask(.Run { plan, kind })
         }
         .Reveal(id) => s.ask(.Reveal { id })
@@ -317,8 +335,10 @@ pub fn State.take(mut s: State, move e: drain.work.Event) -> str {
             s.plan = .Some(plan)
             s.go(.Review)
         }
+        .Step { at } => { s.step = at }
         .Finished { report } => {
             s.busy = .No
+            s.stopping = false
             s.plan = .None
             s.picked = Set.new()
             s.held.clear()
@@ -338,6 +358,7 @@ pub fn State.take(mut s: State, move e: drain.work.Event) -> str {
             // A refused request does not leave a half-done operation on screen.
             if s.busy is .Moving | .Purging { s.plan = .None; s.go(if s.busy == .Moving { .Home } else { .Held }) }
             s.busy = .No
+            s.stopping = false
             s.error = why
         }
         .Notice { .. } => {}

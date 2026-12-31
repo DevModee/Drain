@@ -89,6 +89,20 @@ pub struct Report { pub kind: PlanKind, pub done: Vec<Item> = [], pub skipped: V
 
 struct Pending { id: str, kind: PlanKind, ids: Vec<str>, prints: Map<str, drain.tree.Print>, created: i64 }
 
+/// How far a move or a deletion has gone.
+pub struct Step {
+    pub done: u64 = 0
+    pub total: u64 = 0
+    /// Bytes moved or really freed so far.
+    pub bytes: u64 = 0
+    /// Folders already handled count here with the size they had in the review.
+    pub passed: u64 = 0
+    /// Project it is working on.
+    pub name: str = ""
+}
+
+const STOPPED: str = "it was stopped before reaching it"
+
 pub struct Engine {
     pub config: Config
     pub store: drain.store.Store
@@ -461,12 +475,19 @@ pub fn Engine.plan_move(mut g: Engine, ids: Vec<str>, now: i64) -> Plan needs { 
     g.keep_plan(.Move, move items, prints, now)?
 }
 
-pub fn Engine.run_move(mut g: Engine, plan: str, now: i64) -> Report needs { drain.os.Files, std.sys.Fs, std.sys.Random } fails { drain.store.Problem } {
+/// Stops between two folders when `cancel` is set. The rest stays where it was.
+pub fn Engine.run_move(mut g: Engine, plan: str, now: i64, cancel: std.sync.Atomic<u32>, progress: (Step) -> ()) -> Report needs { drain.os.Files, std.sys.Fs, std.sys.Random } fails { drain.store.Problem } {
     let (ids, prints) = g.take_plan(plan, .Move, now)?
     let op = random_id()?
     let r = Report { kind: .Move }
+    let step = Step { total: ids.len() }
     for id in ids {
         let e = g.entry(id)?
+        step.name = e.owner()
+        progress(step.clone())
+        step.done += 1
+        step.passed += e.allocated
+        if cancel.load(.Relaxed) != 0 { r.skipped.push(Item { id: id.clone(), kind: e.kind, tool: e.tool.clone(), project: e.owner(), short: e.short, path: e.path, bytes: e.allocated, blocked: STOPPED }); continue }
         e.print = if prints.lookup(id) is .Some(p) { .Some(p) } else { .None }
         let slot = random_id()?
         let why = ""
@@ -480,7 +501,7 @@ pub fn Engine.run_move(mut g: Engine, plan: str, now: i64) -> Report needs { dra
         } catch { drain.tree.Blocked { why: reason } => { why = reason } }
         let ok = why.is_empty()
         let d = Item { id: slot, kind: e.kind, tool: e.tool.clone(), project: e.owner(), short: e.short, path: e.path, bytes, blocked: why }
-        if ok { r.bytes += bytes; r.done.push(move d) } else { r.skipped.push(move d) }
+        if ok { r.bytes += bytes; step.bytes = r.bytes; r.done.push(move d) } else { r.skipped.push(move d) }
     }
     r
 }
@@ -506,16 +527,25 @@ pub fn Engine.plan_purge(mut g: Engine, ids: Vec<str>, now: i64) -> Plan needs {
     g.keep_plan(.Purge, move items, Map.new(), now)?
 }
 
-pub fn Engine.run_purge(mut g: Engine, plan: str, now: i64) -> Report needs { drain.os.Files, std.sys.Fs } fails { drain.store.Problem } {
+pub fn Engine.run_purge(mut g: Engine, plan: str, now: i64, cancel: std.sync.Atomic<u32>, tally: std.sync.Atomic<u64>, progress: (Step) -> ()) -> Report needs { drain.os.Files, std.sys.Fs, std.tasks.Tasks } fails { drain.store.Problem } {
     let (ids, _) = g.take_plan(plan, .Purge, now)?
     let r = Report { kind: .Purge }
+    tally.store(0, .Relaxed)
+    let step = Step { total: ids.len() }
     for id in ids {
         let h = g.held(id)?
+        step.name = if h.project.is_empty() { h.tool.clone() } else { h.project.clone() }
+        progress(step.clone())
+        step.done += 1
+        step.passed += h.print.allocated
         let d = Item { id: id.clone(), kind: h.kind, tool: h.tool.clone(), project: h.project.clone(), short: h.short.clone(), path: h.original.clone(), bytes: 0, blocked: "" }
+        if cancel.load(.Relaxed) != 0 { d.bytes = h.print.allocated; d.blocked = STOPPED; r.skipped.push(move d); continue }
         try {
-            d.bytes = drain.quarantine.purge(mut g.store, mut h, g.fault)?
+            d.bytes = drain.quarantine.purge(mut g.store, mut h, tally, g.fault)?
         } catch { drain.tree.Blocked { why } => { d.blocked = why } }
         r.bytes += d.bytes
+        step.bytes = r.bytes
+        tally.store(r.bytes, .Relaxed)
         if d.blocked.is_empty() { r.done.push(move d) } else { r.skipped.push(move d) }
     }
     r

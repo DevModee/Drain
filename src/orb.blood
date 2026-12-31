@@ -1,0 +1,108 @@
+/// A sphere of characters that turns while Drain works. Files fall into it as they are read.
+namespace drain.orb
+
+/// From dark to bright. Every character takes one cell.
+const RAMP: str = ".,:;-~=+*oahkbd#MW8%@"
+/// A cell is this many times taller than wide.
+const TALL: f32 = 2.0
+/// Room around the sphere for the files, in radii.
+const ROOM: f32 = 1.42
+
+@derive(Copy)
+pub struct Orb {
+    pub ms: u64
+    /// How many files went by: the more, the denser the stream.
+    pub files: u64 = 0
+    /// Deleting: the files fly away and the sphere wears down.
+    pub out: bool = false
+    /// Part of the sphere already gone, from 0 to 1.
+    pub gone: f32 = 0.0
+}
+
+/// Noise that stays put for each cell.
+priv fn grain(x: u64, y: u64) -> f32 {
+    let n = std.f32.sin(x.to_f32() * 12.9898 + y.to_f32() * 78.233) * 437.585
+    n - n.floor()
+}
+
+/// One frame of `rows` lines, all `cols` long.
+pub fn frame(cols: u64, rows: u64, o: Orb) -> Vec<str> {
+    let t = (o.ms % 3_600_000).to_f32() / 1000.0
+    let cells: Vec<u8> = Vec.filled(cols * rows, ' ')
+    let half = rows.to_f32() / 2.0
+    let mid = cols.to_f32() / 2.0
+    let unit = half / ROOM
+    let light: (f32, f32, f32) = (-0.55, -0.6, 0.58)
+    let (turn, turn_side) = (std.f32.cos(t * 0.9), std.f32.sin(t * 0.9))
+    for y in 0..rows {
+        for x in 0..cols {
+            let px = (x.to_f32() + 0.5 - mid) / TALL / unit
+            let py = (y.to_f32() + 0.5 - half) / unit
+            let r = px * px + py * py
+            // Some of it always stays, so there is something to look at until the end.
+            if r >= 1.0 || (o.gone > 0.0 && grain(x, y) < o.gone * 0.85) { continue }
+            let pz = std.f32.sqrt(1.0 - r)
+            // The point on the surface before turning, for a pattern that travels with it.
+            let sx = px * turn - pz * turn_side
+            let sz = px * turn_side + pz * turn
+            let wave = std.f32.sin(sx * 5.0 + std.f32.sin(py * 4.0 + t * 1.3) * 1.6) * std.f32.cos(sz * 4.0 - py * 3.0 + t * 0.7)
+            let lit = px * light.0 + py * light.1 + pz * light.2
+            let glow = 0.16 + 0.52 * std.num.max(lit, 0.0) + 0.34 * wave
+            let at = (std.num.clamp(glow, 0.0, 0.999) * RAMP.len().to_f32()).to_u64()
+            cells[y * cols + x] = RAMP.byte(at)
+        }
+    }
+    for i in 0..stream(o.files) {
+        let n = i.to_f32()
+        let life = t * (0.32 + 0.05 * std.f32.sin(n * 7.3)) + n * 0.618
+        let step = life - life.floor()
+        if o.out { step = 1.0 - step }
+        // Each one spirals in and speeds up near the surface.
+        let far = 1.0 + (ROOM * 1.5 - 1.0) * (1.0 - step * step)
+        let angle = n * 2.3999 + step * 1.7
+        let x = mid + std.f32.cos(angle) * far * unit * TALL
+        let y = half + std.f32.sin(angle) * far * unit
+        if x < 0.0 || y < 0.0 || x >= cols.to_f32() || y >= rows.to_f32() { continue }
+        let at = y.to_u64() * cols + x.to_u64()
+        if cells[at] == ' ' { cells[at] = if step > 0.75 { '*' } else if step > 0.4 { '+' } else { '.' } }
+    }
+    let out: Vec<str> = []
+    for y in 0..rows { out.push(std.text.from_utf8_lossy(cells[y * cols..(y + 1) * cols])) }
+    out
+}
+
+/// Files on their way at once: none before the first one, and more with each tenfold.
+priv fn stream(files: u64) -> u64 {
+    let n: u64 = 0
+    let left = files
+    while left > 0 { n += 6; left = left / 10 }
+    n
+}
+
+/// Warm at the top, violet at the bottom, like the rest of the panel.
+priv fn ink(at: f32) -> u32 {
+    let stops = [drain.look.AMBER, drain.look.HOT, 0xE0506E, drain.look.LAVENDER]
+    let k = std.num.clamp(at, 0.0, 0.999) * 3.0
+    let i = k.to_u64()
+    let part = k - i.to_f32()
+    let mix = 0u32
+    for shift in [16u32, 8, 0] {
+        let (a, b) = (((stops[i] >> shift) & 255).to_f32(), ((stops[i + 1] >> shift) & 255).to_f32())
+        mix = mix | ((a + (b - a) * part + 0.5).to_u32() << shift)
+    }
+    mix
+}
+
+/// Draws a frame. It is an ornament: the text next to it says what is going on.
+pub fn draw<M>(mut v: ui.View<M>, key: str, cols: u64, rows: u64, size: f32, o: Orb) {
+    let high = std.f32.ceil(size * 1.1)
+    let lines = frame(cols, rows, o)
+    v.col(key, ui.Box { w: .Hug, h: drain.look.fixed(high * rows.to_f32()) }) { mut v =>
+        for i in 0..rows {
+            let font = ui.Font { size_pt: size, face: ui.FACE_MONO, explicit_face: true, line_height: high }
+            let st = v.style(ui.Style { font, color: .Some(drain.look.rgb(ink(i.to_f32() / rows.to_f32()))) })
+            v.text("$i", lines[i], st)
+        }
+    }
+    v.decorative()
+}

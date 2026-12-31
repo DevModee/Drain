@@ -15,7 +15,7 @@ test "full circuit: move, restart and restore exactly" {
         assert drain.fixture.snapshot("$r\\dev")? == before
         let p = g.plan_move([id.clone(), id.clone()], drain.fixture.now())?
         assert p.items.len() == 1
-        let done = g.run_move(p.id, drain.fixture.now())?
+        let done = g.run_move(p.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?
         assert done.done.len() == 1 && done.skipped.is_empty()
         assert drain.os.gone(drain.fixture.incremental("$r\\dev\\vein"))
         assert !drain.os.gone("$r\\dev\\vein\\target\\debug\\app.exe")
@@ -24,7 +24,7 @@ test "full circuit: move, restart and restore exactly" {
         assert v.held_bytes == first.bytes && v.freed == 0
         assert drain.fixture.row(g, .CargoIncremental) == ""
         // The confirmation works only once.
-        let again = try { let _ = g.run_move(p.id, drain.fixture.now())?; true } catch { drain.store.Problem { .. } => false }
+        let again = try { let _ = g.run_move(p.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?; true } catch { drain.store.Problem { .. } => false }
         assert !again
 
         // Another process: everything is opened again from the disk.
@@ -59,9 +59,9 @@ test "empty selection, invented ID, expired plan and somebody else's plan" {
             assert !ok2
         }
         let p = g.plan_move([old.clone()], now)?
-        let late = try { let _ = g.run_move(p.id, now + 600_001)?; true } catch { drain.store.Problem { .. } => false }
+        let late = try { let _ = g.run_move(p.id, now + 600_001, drain.fixture.go(), { _ => () })?; true } catch { drain.store.Problem { .. } => false }
         assert !late
-        let wrong = try { let _ = g.run_purge(p.id, now)?; true } catch { drain.store.Problem { .. } => false }
+        let wrong = try { let _ = g.run_purge(p.id, now, drain.fixture.go(), std.sync.Atomic.new(0u64), { _ => () })?; true } catch { drain.store.Problem { .. } => false }
         assert !wrong
         // An ID from an earlier scan no longer works.
         drain.fixture.measure(mut g)?
@@ -71,7 +71,7 @@ test "empty selection, invented ID, expired plan and somebody else's plan" {
         // A confirmation to delete does not work to move.
         assert drain.fixture.move_all(mut g)?.done.len() == 1
         let q = g.plan_purge([g.view().held[0].id.clone()], now)?
-        let cross = try { let _ = g.run_move(q.id, now)?; true } catch { drain.store.Problem { .. } => false }
+        let cross = try { let _ = g.run_move(q.id, now, drain.fixture.go(), { _ => () })?; true } catch { drain.store.Problem { .. } => false }
         assert !cross
     }
 }
@@ -85,7 +85,7 @@ test "a candidate that changed after the scan is skipped" {
         let g = drain.fixture.engine(r)?
         let p = g.plan_move(drain.fixture.caches(g), drain.fixture.now())?
         drain.fixture.file("${drain.fixture.incremental("$r\\dev\\vein")}\\${drain.fixture.CRATE}\\${drain.fixture.SESSION}\\otro.o", 1_000)?
-        let o = g.run_move(p.id, drain.fixture.now() + 60_000)?
+        let o = g.run_move(p.id, drain.fixture.now() + 60_000, drain.fixture.go(), { _ => () })?
         assert o.done.is_empty() && o.skipped.len() == 1
         assert o.skipped[0].blocked.contains("changed")
         assert !drain.os.gone(drain.fixture.incremental("$r\\dev\\vein"))
@@ -107,7 +107,7 @@ test "if the candidate becomes a junction, the witness stays intact" {
         let p = g.plan_move(drain.fixture.caches(g), drain.fixture.now())?
         std.sys.Fs.rename(cache, "$r\\apartada")?
         assert drain.fixture.command(["mklink", "/J", cache.clone(), drain.fixture.incremental("$r\\testigo")])
-        let o = g.run_move(p.id, drain.fixture.now())?
+        let o = g.run_move(p.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?
         assert o.done.is_empty() && o.skipped.len() == 1
         assert drain.fixture.command(["rmdir", cache.clone()])
         std.sys.Fs.rename("$r\\apartada", cache)?
@@ -116,7 +116,7 @@ test "if the candidate becomes a junction, the witness stays intact" {
         assert q.count == 1
         std.sys.Fs.rename("$r\\dev\\vein\\target\\debug", "$r\\apartada")?
         assert drain.fixture.command(["mklink", "/J", "$r\\dev\\vein\\target\\debug", "$r\\testigo\\target\\debug"])
-        let o2 = g.run_move(q.id, drain.fixture.now())?
+        let o2 = g.run_move(q.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?
         assert o2.done.is_empty() && o2.skipped[0].blocked.contains("link")
         assert drain.fixture.command(["rmdir", "$r\\dev\\vein\\target\\debug"])
         assert drain.fixture.snapshot("$r\\testigo")? == before
@@ -157,7 +157,7 @@ test "what Git tracks and what was hidden after the scan is not moved" {
         assert drain.fixture.caches(g).len() == 1
         let p = g.plan_move(drain.fixture.caches(g), drain.fixture.now())?
         g.exclude_path("$r\\dev\\otro")?
-        let o = g.run_move(p.id, drain.fixture.now())?
+        let o = g.run_move(p.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?
         assert o.done.is_empty() && o.skipped[0].blocked == "it is hidden"
         assert !drain.os.gone(drain.fixture.incremental("$r\\dev\\otro"))
     }
@@ -226,11 +226,11 @@ test "deleting asks for its own confirmation and counts what was freed" {
         let bytes = held[ix].print.allocated
         let p = g.plan_purge([held[ix].id.clone()], drain.fixture.now())?
         assert p.count == 1 && g.view().freed == 0
-        let o = g.run_purge(p.id, drain.fixture.now())?
+        let o = g.run_purge(p.id, drain.fixture.now(), drain.fixture.go(), std.sync.Atomic.new(0u64), { _ => () })?
         assert o.done.len() == 1 && o.bytes == bytes
         assert g.view().freed == bytes && g.view().held.len() == 1
         assert drain.os.gone(held[ix].dest)
-        let again = try { let _ = g.run_purge(p.id, drain.fixture.now())?; true } catch { drain.store.Problem { .. } => false }
+        let again = try { let _ = g.run_purge(p.id, drain.fixture.now(), drain.fixture.go(), std.sync.Atomic.new(0u64), { _ => () })?; true } catch { drain.store.Problem { .. } => false }
         assert !again
         // The other one stays available and the counter does not change when restoring it.
         assert g.restore(held[1 - ix].id, false)? is .Done { .. }
@@ -250,7 +250,7 @@ test "an altered quarantine is not deleted" {
         drain.fixture.file("${h.dest}\\agregado.txt", 100)?
         let p = g.plan_purge([h.id.clone()], drain.fixture.now())?
         assert p.count == 0 && p.items[0].blocked.contains("changed")
-        assert g.run_purge(p.id, drain.fixture.now())?.done.is_empty()
+        assert g.run_purge(p.id, drain.fixture.now(), drain.fixture.go(), std.sync.Atomic.new(0u64), { _ => () })?.done.is_empty()
         assert !drain.os.gone("${h.dest}\\agregado.txt")
         // A different folder with the same name is not touched either.
         std.sys.Fs.rename(h.dest, "$r\\apartada")?
@@ -326,14 +326,14 @@ test "an interrupted deletion can only be finished" {
         let id = g.view().held[0].id.clone()
         let p = g.plan_purge([id.clone()], drain.fixture.now())?
         g.fault = .MidPurge
-        assert g.run_purge(p.id, drain.fixture.now())?.done.is_empty()
+        assert g.run_purge(p.id, drain.fixture.now(), drain.fixture.go(), std.sync.Atomic.new(0u64), { _ => () })?.done.is_empty()
         let h = drain.engine.open(drain.fixture.config(r))?
         assert h.view().held[0].state == .Purging
         let ok = try { let _ = h.restore(id, false)?; true } catch { drain.store.Problem { .. } => false }
         assert !ok
         let q = h.plan_purge([id], drain.fixture.now())?
         assert q.count == 1
-        assert h.run_purge(q.id, drain.fixture.now())?.done.len() == 1
+        assert h.run_purge(q.id, drain.fixture.now(), drain.fixture.go(), std.sync.Atomic.new(0u64), { _ => () })?.done.len() == 1
         assert h.view().held.is_empty() && drain.fixture.slots(r) == 0
     }
 }
@@ -374,7 +374,7 @@ test "full node_modules: clean, restore exactly, and free" {
         let id = drain.fixture.row(g, .NodeModules)
         let p = g.plan_move([id], drain.fixture.now())?
         assert p.count == 1
-        let done = g.run_move(p.id, drain.fixture.now())?
+        let done = g.run_move(p.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?
         assert done.done.len() == 1 && drain.os.gone("$r\\dev\\sitio\\node_modules")
         // The result names the quarantine item: that is enough to free it right away.
         assert g.restore(done.done[0].id, false)? is .Done { .. }
@@ -382,10 +382,10 @@ test "full node_modules: clean, restore exactly, and free" {
 
         drain.fixture.measure(mut g, 1000)?
         let q = g.plan_move([drain.fixture.row(g, .NodeModules)], drain.fixture.now())?
-        let out = g.run_move(q.id, drain.fixture.now())?
+        let out = g.run_move(q.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?
         let purge = g.plan_purge([out.done[0].id.clone()], drain.fixture.now())?
         assert purge.count == 1
-        let freed = g.run_purge(purge.id, drain.fixture.now())?
+        let freed = g.run_purge(purge.id, drain.fixture.now(), drain.fixture.go(), std.sync.Atomic.new(0u64), { _ => () })?
         assert freed.skipped.is_empty() && freed.bytes == p.bytes && g.view().freed == p.bytes && g.view().star
         assert !drain.os.gone("$r\\dev\\sitio\\package.json") && drain.fixture.slots(r) == 0
     }
@@ -434,14 +434,37 @@ test "Rust intermediates go away and the executables stay" {
         let g = drain.fixture.engine(r)?
         let p = g.plan_move(drain.fixture.movable(g), drain.fixture.now())?
         assert p.count == 3 && p.items.len() == 3
-        let done = g.run_move(p.id, drain.fixture.now())?
+        let done = g.run_move(p.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?
         assert done.done.len() == 3
         let ids: Vec<str> = []
         for d in done.done { ids.push(d.id.clone()) }
         let q = g.plan_purge(ids, drain.fixture.now())?
-        let freed = g.run_purge(q.id, drain.fixture.now())?
+        let freed = g.run_purge(q.id, drain.fixture.now(), drain.fixture.go(), std.sync.Atomic.new(0u64), { _ => () })?
         // The executable is still whole and its space does not count as freed.
         assert freed.done.len() == 3 && std.sys.Fs.stat("$at\\target\\debug\\app.exe")?.len == 60_000
         assert freed.bytes < 100_000 + 5_000 + 90_000 + 40_000 + 4 * 4096 && g.view().freed == freed.bytes
+    }
+}
+
+test "stopping leaves the rest in its place and says so" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        drain.fixture.cargo("$r\\dev\\uno", 100_000)?
+        drain.fixture.cargo("$r\\dev\\dos", 100_000)?
+        let g = drain.fixture.engine(r)?
+        let out = drain.fixture.move_all(mut g)?
+        let ids: Vec<str> = []
+        for d in out.done { ids.push(d.id.clone()) }
+        assert ids.len() > 1
+        let p = g.plan_purge(ids, drain.fixture.now())?
+        let stop = drain.fixture.go()
+        let seen: u64 = 0
+        // The request arrives when the second folder is about to start.
+        let done = g.run_purge(p.id, drain.fixture.now(), stop, std.sync.Atomic.new(0u64), { at => seen += 1; if at.done == 1 { stop.store(1, .Relaxed) } })?
+        assert seen == ids.len() && done.done.len() == 1 && done.skipped.len() == ids.len() - 1
+        assert done.skipped[0].blocked.contains("stopped") && g.view().freed == done.bytes
+        assert g.restore(done.skipped[0].id, false)? is .Done { .. }
     }
 }

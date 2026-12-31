@@ -98,7 +98,8 @@ priv fn home(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
     drives(s, mut v)
     tabs(s, mut v)
     drain.look.rule(mut v, "l1")
-    if s.tools_open { tools(s, mut v) } else { drain.view_list.list(s, r, mut v) }
+    if s.busy == .Planning { busy(s, mut v, l.t("Checking what you selected", "Comprobando lo que elegiste"), l.t("Drain looks inside each folder before moving it.", "Drain mira cada carpeta por dentro antes de moverla.")) }
+    else if s.tools_open { tools(s, mut v) } else { drain.view_list.list(s, r, mut v) }
     drain.look.rule(mut v, "l2")
     drain.view_list.actions(s, mut v)
     foot(s, mut v)
@@ -157,7 +158,8 @@ priv fn figure(s: drain.app.State, r: drain.engine.Results, mut v: ui.View<drain
     v.row("fig", ui.Box { align: .Center }) { mut v =>
         big(l, mut v, s.cleanable)
         v.space()
-        v.col("var", ui.Box { w: .Hug, align: .End, gap: 1.0 }) { mut v => variation(l, r, mut v) }
+        if s.scanning { drain.orb.draw(mut v, "orb", 18, 9, 6.0, drain.orb.Orb { ms: s.phase, files: s.progress.files }) }
+        else { v.col("var", ui.Box { w: .Hug, align: .End, gap: 1.0 }) { mut v => variation(l, r, mut v) } }
     }
     let what = if s.tool.is_empty() { "" } else { " ${l.t("from", "de")} ${s.tool}" }
     let where = if s.drive.is_empty() { "" } else { " ${l.t("on", "en")} ${s.drive}" }
@@ -289,11 +291,23 @@ pub fn growth(l: drain.lang.Lang, d: drain.engine.Delta) -> str {
     else { l.t("No change in $span.", "Sin cambios en $span.") }
 }
 
+/// The orb with what is being done, in place of a list.
+priv fn busy(s: drain.app.State, mut v: ui.View<drain.app.Msg>, title: str, detail: str) {
+    v.col("busy", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+        drain.orb.draw(mut v, "orb", 46, 22, 8.0, drain.orb.Orb { ms: s.phase, files: 1_000 })
+        drain.look.gap(mut v, "g", 2.0)
+        drain.look.text(mut v, "t", title, 13.0, drain.look.SEMI, drain.look.TEXT)
+        drain.look.text(mut v, "d", detail, 12.0, drain.look.REGULAR, drain.look.DIM)
+    }
+    v.describe_live_polite()
+}
+
 /// No scan has finished yet.
 priv fn first(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
     let l = s.lang()
     v.col("first", ui.Box { h: .Fill, justify: .Center, gap: 8.0 }) { mut v =>
         if s.scanning {
+            v.row("o", ui.Box { justify: .Center }) { mut v => drain.orb.draw(mut v, "orb", 54, 26, 9.0, drain.orb.Orb { ms: s.phase, files: s.progress.files }) }
             if s.progress.finding { drain.look.text(mut v, "big", l.t("Looking for your projects", "Buscando tus proyectos"), 20.0, drain.look.SEMI, drain.look.TEXT) } else { big(l, mut v, s.progress.bytes) }
             drain.look.text(mut v, "a", if s.progress.finding { l.t("On every drive of this PC", "En todos los discos de este equipo") } else if s.progress.checking { l.t("Checking what can be cleaned", "Comprobando qué se puede limpiar") } else { l.t("in builds, dependencies and agents", "en compilaciones, dependencias y agentes") }, 13.0, drain.look.MEDIUM, drain.look.TEXT)
             if !s.progress.finding { drain.look.text(mut v, "b", "${drain.text.count(l, s.progress.files)} ${l.t("files in", "archivos en")} ${drain.text.folders(l, s.progress.dirs)}", 12.0, drain.look.REGULAR, drain.look.DIM) }

@@ -29,6 +29,8 @@ pub enum Event {
     Progress { at: drain.scan.Progress }
     Scanned { done: bool }
     Planned { plan: drain.engine.Plan }
+    /// A move or a deletion goes on.
+    Step { at: drain.engine.Step }
     Finished { report: drain.engine.Report }
     Restored { to: drain.quarantine.Restored, id: str }
     Reveal { path: str }
@@ -46,7 +48,7 @@ priv fn tell(out: std.sync.Channel<Event>, move e: Event) needs { drain.shell.Wi
     if out.send(move e) is .Ok(_) { drain.shell.wake() }
 }
 
-pub fn run(config: drain.engine.Config, jobs: std.sync.Channel<Job>, out: std.sync.Channel<Event>, cancel: std.sync.Atomic<u32>) needs { drain.os.Files, drain.shell.Win, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+pub fn run(config: drain.engine.Config, jobs: std.sync.Channel<Job>, out: std.sync.Channel<Event>, cancel: std.sync.Atomic<u32>, tally: std.sync.Atomic<u64>) needs { drain.os.Files, drain.shell.Win, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let g = drain.engine.open(config) catch { drain.store.Problem { why } => { tell(out, .Broken { why }); return } }
     tell(out, .View { view: g.view() })
     // After an automatic scan that could not finish, it waits before repeating.
@@ -58,7 +60,7 @@ pub fn run(config: drain.engine.Config, jobs: std.sync.Channel<Job>, out: std.sy
         let got = wait_job(jobs, due, mut auto)
         let .Some(job) = move got else { return }
         if auto { not_before = now_ms() + RETRY_MS }
-        serve(mut g, move job, out, cancel) catch { drain.store.Problem { why } => { if !auto { tell(out, .Refused { why }) } } }
+        serve(mut g, move job, out, cancel, tally) catch { drain.store.Problem { why } => { if !auto { tell(out, .Refused { why }) } } }
         tell(out, .View { view: g.view() })
     }
 }
@@ -74,7 +76,12 @@ priv fn wait_job(jobs: std.sync.Channel<Job>, due: Option<i64>, mut auto: bool) 
     }
 }
 
-priv fn serve(mut g: drain.engine.Engine, move job: Job, out: std.sync.Channel<Event>, cancel: std.sync.Atomic<u32>) needs { drain.os.Files, drain.shell.Win, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { drain.store.Problem } {
+priv fn pace(out: std.sync.Channel<Event>, mut last: u64, at: drain.engine.Step) needs { drain.shell.Win, std.sys.Clock } {
+    let t = std.sys.Clock.now()
+    if t - last > STEP_NS || at.done == 0 { last = t; tell(out, .Step { at: at.clone() }) }
+}
+
+priv fn serve(mut g: drain.engine.Engine, move job: Job, out: std.sync.Channel<Event>, cancel: std.sync.Atomic<u32>, tally: std.sync.Atomic<u64>) needs { drain.os.Files, drain.shell.Win, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { drain.store.Problem } {
     match move job {
         .Refresh => {}
         .Scan => {
@@ -105,7 +112,9 @@ priv fn serve(mut g: drain.engine.Engine, move job: Job, out: std.sync.Channel<E
         .PlanMove { ids } => tell(out, .Planned { plan: g.plan_move(ids, now_ms())? })
         .PlanPurge { ids } => tell(out, .Planned { plan: g.plan_purge(ids, now_ms())? })
         .Run { plan, kind } => {
-            let report = if kind == .Move { g.run_move(plan, now_ms())? } else { g.run_purge(plan, now_ms())? }
+            let last: u64 = 0
+            let report = if kind == .Move { g.run_move(plan, now_ms(), cancel, { p => pace(out, mut last, p) })? } else { g.run_purge(plan, now_ms(), cancel, tally, { p => pace(out, mut last, p) })? }
+            cancel.store(0, .Relaxed)
             tell(out, .Finished { report })
         }
         .Restore { id, aside } => tell(out, .Restored { to: g.restore(id, aside)?, id })
