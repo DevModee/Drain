@@ -227,11 +227,21 @@ int32_t drain_shell_place(int32_t *out, size_t n) {
     }
 }
 
-// Returns 1 if the panel ended up in front.
+// Drain draws its own corners, so the window behind them has to be clear. Returns 1 if the panel
+// ended up in front.
 int32_t drain_shell_dress(void) {
     @autoreleasepool {
         for (NSWindow *w in NSApp.windows) {
             if (!w.isVisible || ![w.title isEqualToString:@"Drain"]) continue;
+            if (w.isOpaque) {
+                w.opaque = NO;
+                w.backgroundColor = NSColor.clearColor;
+                NSView *frame = w.contentView.superview ?: w.contentView;
+                frame.wantsLayer = YES;
+                frame.layer.cornerRadius = 18;
+                frame.layer.masksToBounds = YES;
+            }
+            [w invalidateShadow];
             if (!w.isKeyWindow) { [NSApp activateIgnoringOtherApps:YES]; [w makeKeyAndOrderFront:nil]; }
             return w.isKeyWindow ? 1 : 0;
         }
