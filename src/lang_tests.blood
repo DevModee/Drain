@@ -1,0 +1,37 @@
+/// Both languages say everything.
+namespace drain.lang_tests
+
+test "engine sentences read in Spanish, with the part that varies" {
+    let es: drain.lang.Lang = .Spanish
+    assert es.say("it is empty") == "está vacía"
+    assert es.say("Could not open that folder (Windows denied access).") == "No se pudo abrir esa carpeta (Windows no da permiso)."
+    assert es.say("Not restored: it is a link or no longer a folder.") == "No se restauró: es un enlace o dejó de ser una carpeta."
+    assert es.say("target/debug") == "target/debug" && es.say("") == ""
+    let en: drain.lang.Lang = .English
+    assert en.say("it is empty") == "it is empty"
+}
+
+test "every kind of folder is explained in Spanish" {
+    let kinds: Vec<drain.rules.Kind> = [
+        .CargoIncremental, .CargoDeps, .CargoBuild, .CargoOutput, .CargoOther, .NextWebpack, .NextTurbopack, .NextCompiler, .NextData, .NextOutput
+        .GradleWork, .GradleBuild, .GradleCache, .DotnetObj, .DotnetOutput, .BloodOutput, .BloodStore, .BloodToolchain, .NodeModules, .PythonVenv
+        .NpmContent, .NpmCache, .PnpmStore, .PipCache, .AgentCache, .AgentLogs, .AgentSessions, .AgentOther, .WorktreeCopy
+    ]
+    let es: drain.lang.Lang = .Spanish
+    for k in kinds {
+        let f = k.facts()
+        for text in [f.title.to_owned(), f.reason.to_owned(), f.cost.to_owned()] { assert text.is_empty() || es.say(text) != text }
+    }
+}
+
+test "logos fill their square and unknown tools have none" {
+    for name in drain.logo.NAMES {
+        let px = drain.mark.logo(name, 20)
+        assert px.len() == 1600
+        // The thinnest one covers a tenth of the square.
+        let sum: u64 = 0
+        for i in 0..400u64 { sum += px[i * 4 + 3].to_u64() }
+        assert sum > 10_200
+    }
+    assert drain.mark.logo("Codex", 20).is_empty()
+}
