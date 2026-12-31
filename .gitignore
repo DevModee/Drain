@@ -1,0 +1,7 @@
+build/
+dist-release/
+*.db
+*.log
+.env*
+CLAUDE.md
+ROADMAP_*.md

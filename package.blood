@@ -1,0 +1,59 @@
+/// Drain: diagnóstico de crecimiento de disco para proyectos, desde la bandeja de Windows.
+Package {
+    name: "drain"
+    version: "0.1.0"
+    src: "src"
+    entry: "drain.main"
+    toolchain: "0.0.28"
+    caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Process, .Scheduler]
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "drain_shell_open"
+            "drain_shell_close"
+            "drain_shell_events"
+            "drain_shell_wake"
+            "drain_shell_wait"
+            "drain_shell_icon_size"
+            "drain_shell_icon"
+            "drain_shell_notice"
+            "drain_shell_light"
+            "drain_shell_reduced"
+            "drain_shell_menu"
+            "drain_shell_place"
+            "drain_shell_dress"
+            "drain_shell_since_click"
+            "drain_shell_trim"
+            "drain_shell_autostart"
+            "drain_fs_open"
+            "drain_fs_open_child"
+            "drain_fs_close"
+            "drain_fs_info"
+            "drain_fs_final_path"
+            "drain_fs_list"
+            "drain_fs_move_into"
+            "drain_fs_delete"
+            "drain_fs_lock"
+            "drain_fs_volume"
+            "drain_fs_space"
+            "drain_fs_owned"
+            "drain_fs_mkdir"
+            "drain_fs_rmdir"
+            "drain_fs_save"
+        ]
+        windows: Link {
+            c_sources: ["native/drain_shell.c", "native/drain_fs.c"]
+            c_flags: ["-std=c11", "-Wall"]
+            libs: ["kernel32", "ntdll", "user32", "shell32", "advapi32", "gdi32", "dwmapi", "shcore"]
+            // Aplicación gráfica: abre sin consola.
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+    windows: Windows { icon: "brand/drain-color.ico", product: "Drain", description: "Drain", company: "Blood", copyright: "Drain by Blood" }
+}
