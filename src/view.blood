@@ -54,7 +54,7 @@ pub fn messages(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
 
 priv fn broken(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
     let l = s.lang()
-    brand(mut v)
+    brand(s, mut v)
     v.col("mid", ui.Box { h: .Fill, justify: .Center, gap: 8.0 }) { mut v =>
         drain.look.text(mut v, "t", l.t("Drain cannot open its data", "Drain no puede abrir sus datos"), 16.0, drain.look.SEMI, drain.look.TEXT)
         drain.look.para(mut v, "p", l.say(s.broken), 13.0, drain.look.SOFT)
@@ -62,9 +62,9 @@ priv fn broken(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
     }
 }
 
-priv fn brand(mut v: ui.View<drain.app.Msg>) {
+priv fn brand(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
     v.row("brand", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-        drain.look.mark(mut v, "mark", 26.0)
+        drain.look.mark(mut v, "mark", s.logo("Drain").small, drain.look.MARK)
         let st = v.style(ui.Style { font: ui.Font { size_pt: 19.0, face: drain.look.SEMI, explicit_face: true, letter_spacing: -0.5 }, color: .Some(drain.look.rgb(drain.look.TEXT)) })
         v.text("name", "Drain", st)
     }
@@ -75,7 +75,7 @@ priv fn brand(mut v: ui.View<drain.app.Msg>) {
 priv fn home(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
     let l = s.lang()
     v.row("top", ui.Box { h: drain.look.fixed(30.0), align: .Center, gap: 2.0 }) { mut v =>
-        brand(mut v)
+        brand(s, mut v)
         v.space()
         if s.scanning && s.view.results is .Some(_) { drain.look.text(mut v, "age", if s.stopping { l.t("Canceling", "Cancelando") } else { working(s) }, 11.5, drain.look.REGULAR, drain.look.DIM) }
         else if s.view.results is .Some(r) {

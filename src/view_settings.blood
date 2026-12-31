@@ -105,7 +105,7 @@ pub fn about(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
     let l = s.lang()
     drain.view.header(l, mut v, l.t("About", "Acerca de"), "")
     v.col("mid", ui.Box { h: .Fill, justify: .Center, gap: 10.0 }) { mut v =>
-        drain.look.mark(mut v, "big", 54.0)
+        drain.look.mark(mut v, "big", s.logo("Drain").big, drain.look.MARK_BIG)
         drain.look.text(mut v, "a", "Drain ${drain.app.VERSION}", 20.0, drain.look.SEMI, drain.look.TEXT)
         drain.look.text(mut v, "b", "by Blood", 13.0, drain.look.REGULAR, drain.look.DIM)
         drain.look.gap(mut v, "g", 6.0)

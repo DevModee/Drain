@@ -235,6 +235,11 @@ priv fn upload(old: Map<str, drain.app.Logo>, mut sh: ui.Window, scale: f32) -> 
         if old.lookup(name) is .Some(x) { sh.release_image(x.big); sh.release_image(x.small) }
         out.insert(name.clone(), drain.app.Logo { big: sh.upload_image(drain.mark.logo(name, big), big, big), small: sh.upload_image(drain.mark.logo(name, small), small, small) })
     }
+    // The mark of Drain goes with them, under its own name.
+    if old.lookup("Drain") is .Some(x) { sh.release_image(x.big); sh.release_image(x.small) }
+    let (large, head) = ((drain.look.MARK_BIG * scale + 0.5).to_u64(), (drain.look.MARK * scale + 0.5).to_u64())
+    let ink = drain.look.BRAND
+    out.insert("Drain", drain.app.Logo { big: sh.upload_image(drain.mark.rgba(large, ink), large, large), small: sh.upload_image(drain.mark.rgba(head, ink), head, head) })
     out
 }
 
