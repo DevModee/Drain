@@ -111,15 +111,15 @@ priv fn write(path: str, text: str) needs { drain.os.Files } fails { Problem } {
     drain.os.save(path, text) catch { f => { fail Problem { why: "Could not save to the data folder (${f.text()})." } } }
 }
 
-priv fn Store.file(s: Store, name: str) -> str { "${s.dir}\\$name" }
+priv fn Store.file(s: Store, name: str) -> str { drain.os.join(s.dir, drain.os.native(name)) }
 
 /// Opens the data. The second value is a notice to show, or empty.
 pub fn open(dir: str) -> (Store, str) needs { drain.os.Files, std.sys.Fs } fails { Problem } {
     for sub in ["scans", "records"] {
-        let path = "$dir\\$sub"
+        let path = drain.os.join(dir, sub)
         if drain.os.gone(path) { drain.os.make_dir(path, false) catch { f => { fail Problem { why: "Could not prepare the data folder (${f.text()})." } } } }
     }
-    let path = "$dir\\state.json"
+    let path = drain.os.join(dir, "state.json")
     let notice = ""
     let state = State {}
     let saved = ""
@@ -132,23 +132,23 @@ pub fn open(dir: str) -> (Store, str) needs { drain.os.Files, std.sys.Fs } fails
             // The damaged file is kept: it can help to rebuild it by hand.
             let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => { fail Problem { why: "Could not read the data file." } } }
             let aside = std.enc.hex_32(std.crypto.sha256(bytes))[0..8].clone()
-            std.sys.Fs.rename(path, "$dir\\damaged-state-$aside.json") catch { std.sys.IoError { .. } => { fail Problem { why: "The data file is damaged and could not be set aside." } } }
+            std.sys.Fs.rename(path, drain.os.join(dir, "damaged-state-$aside.json")) catch { std.sys.IoError { .. } => { fail Problem { why: "The data file is damaged and could not be set aside." } } }
             notice = "The data file was damaged. It was set aside and a new one was started. The quarantine is kept."
         }
         if state.version > VERSION { fail Problem { why: "The data comes from a newer version of Drain." } }
         saved = std.json.encode(state)
     }
     let s = Store { dir: dir.clone(), state: move state, held: [], entries: [], saved }
-    let names = std.sys.Fs.list("$dir\\records") catch { std.sys.IoError { .. } => { fail Problem { why: "Could not read the quarantine records." } } }
+    let names = std.sys.Fs.list(drain.os.join(dir, "records")) catch { std.sys.IoError { .. } => { fail Problem { why: "Could not read the quarantine records." } } }
     for n in names {
         if !n.name.ends_with(".json") { continue }
-        if read_json<Held>("$dir\\records\\${n.name}") is .Some(h) { s.held.push(h.clone()) }
+        if read_json<Held>(drain.os.join(dir, drain.os.native("records/${n.name}"))) is .Some(h) { s.held.push(h.clone()) }
         else if notice.is_empty() { notice = "One quarantine record cannot be read. Drain will not touch that item." }
     }
     s.held.sort_by { a, b => b.created.cmp(a.created) }
     if s.state.scans.len() > 0 {
         let latest = s.state.scans[0].id
-        if read_json<Vec<drain.scan.Entry>>("$dir\\scans\\$latest.json") is .Some(e) { s.entries = e.clone() }
+        if read_json<Vec<drain.scan.Entry>>(drain.os.join(dir, drain.os.native("scans/$latest.json"))) is .Some(e) { s.entries = e.clone() }
         else {
             // Without rows it cannot be shown: measuring again is more honest.
             s.state.scans.clear()
@@ -178,8 +178,8 @@ pub fn Store.add_scan(mut s: Store, move row: ScanRow, move entries: Vec<drain.s
     row.id = s.new_id()
     let sizes: Vec<Size> = []
     for e in entries { sizes.push(Size { key: e.key.clone(), bytes: e.allocated, ok: e.complete }) }
-    write(s.file("scans\\${row.id}.json"), std.json.encode(entries))?
-    write(s.file("scans\\${row.id}.tamanos.json"), std.json.encode(sizes))?
+    write(s.file("scans/${row.id}.json"), std.json.encode(entries))?
+    write(s.file("scans/${row.id}.tamanos.json"), std.json.encode(sizes))?
     let old: Vec<u64> = []
     let keep: Vec<ScanRow> = []
     let limit = row.finished - KEEP_MS
@@ -191,8 +191,8 @@ pub fn Store.add_scan(mut s: Store, move row: ScanRow, move entries: Vec<drain.s
     s.entries = move entries
     s.save()?
     // Only once the state is saved can the files it no longer uses be deleted.
-    for id in old { forget(s.file("scans\\$id.json")) }
-    for id in gone { forget(s.file("scans\\$id.tamanos.json")) }
+    for id in old { forget(s.file("scans/$id.json")) }
+    for id in gone { forget(s.file("scans/$id.tamanos.json")) }
 }
 
 priv fn push_front<T>(mut v: Vec<T>, move x: T) { v.insert(0, move x) catch { NotFound { .. } => return } }
@@ -200,12 +200,12 @@ priv fn push_front<T>(mut v: Vec<T>, move x: T) { v.insert(0, move x) catch { No
 priv fn forget(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => return } }
 
 pub fn Store.sizes(s: Store, id: u64) -> Vec<Size> needs { std.sys.Fs } {
-    if read_json<Vec<Size>>(s.file("scans\\$id.tamanos.json")) is .Some(v) { v.clone() } else { [] }
+    if read_json<Vec<Size>>(s.file("scans/$id.tamanos.json")) is .Some(v) { v.clone() } else { [] }
 }
 
 /// Writes the record of an item before or after touching it.
 pub fn Store.put_held(mut s: Store, h: Held) needs { drain.os.Files } fails { Problem } {
-    write(s.file("records\\${h.id}.json"), std.json.encode(h))?
+    write(s.file("records/${h.id}.json"), std.json.encode(h))?
     for i in 0..s.held.len() {
         if s.held[i].id == h.id { s.held[i] = h.clone(); return }
     }

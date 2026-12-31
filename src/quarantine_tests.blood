@@ -5,20 +5,20 @@ test "full circuit: move, restart and restore exactly" {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        drain.fixture.cargo("$r\\dev\\vein", 300_000)?
-        let before = drain.fixture.snapshot("$r\\dev")?
+        drain.fixture.cargo(drain.os.native("$r/dev/vein"), 300_000)?
+        let before = drain.fixture.snapshot(drain.os.native("$r/dev"))?
         let g = drain.fixture.engine(r)?
         let id = drain.fixture.row(g, .CargoIncremental)
         // Reviewing and canceling changes nothing.
         let first = g.plan_move([id.clone()], drain.fixture.now())?
         assert first.count == 1 && first.bytes > 300_000
-        assert drain.fixture.snapshot("$r\\dev")? == before
+        assert drain.fixture.snapshot(drain.os.native("$r/dev"))? == before
         let p = g.plan_move([id.clone(), id.clone()], drain.fixture.now())?
         assert p.items.len() == 1
         let done = g.run_move(p.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?
         assert done.done.len() == 1 && done.skipped.is_empty()
-        assert drain.os.gone(drain.fixture.incremental("$r\\dev\\vein"))
-        assert !drain.os.gone("$r\\dev\\vein\\target\\debug\\app.exe")
+        assert drain.os.gone(drain.fixture.incremental(drain.os.native("$r/dev/vein")))
+        assert !drain.os.gone(drain.os.native("$r/dev/vein/target/debug/app.exe"))
         let v = g.view()
         // Moving to quarantine frees no space.
         assert v.held_bytes == first.bytes && v.freed == 0
@@ -33,7 +33,7 @@ test "full circuit: move, restart and restore exactly" {
         assert held.len() == 1 && held[0].state == .Quarantined
         let back = h.restore(held[0].id, false)?
         assert back is .Done { .. }
-        assert drain.fixture.snapshot("$r\\dev")? == before
+        assert drain.fixture.snapshot(drain.os.native("$r/dev"))? == before
         assert h.view().held.is_empty() && h.view().held_bytes == 0 && h.view().freed == 0
         assert drain.fixture.slots(r) == 0
         let twice = try { let _ = h.restore(held[0].id, false)?; true } catch { drain.store.Problem { .. } => false }
@@ -46,12 +46,12 @@ test "empty selection, invented ID, expired plan and somebody else's plan" {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        drain.fixture.cargo("$r\\dev\\vein", 100_000)?
-        let before = drain.fixture.snapshot("$r\\dev")?
+        drain.fixture.cargo(drain.os.native("$r/dev/vein"), 100_000)?
+        let before = drain.fixture.snapshot(drain.os.native("$r/dev"))?
         let g = drain.fixture.engine(r)?
         let now = drain.fixture.now()
         let old = drain.fixture.row(g, .CargoIncremental)
-        let bad: Vec<Vec<str>> = [[], ["1-inventado"], ["$r\\dev"]]
+        let bad: Vec<Vec<str>> = [[], ["1-inventado"], [drain.os.native("$r/dev")]]
         for ids in bad {
             let ok = try { let _ = g.plan_move(ids, now)?; true } catch { drain.store.Problem { .. } => false }
             assert !ok
@@ -67,7 +67,7 @@ test "empty selection, invented ID, expired plan and somebody else's plan" {
         drain.fixture.measure(mut g)?
         let stale = try { let _ = g.plan_move([old], now)?; true } catch { drain.store.Problem { .. } => false }
         assert !stale
-        assert drain.fixture.snapshot("$r\\dev")? == before
+        assert drain.fixture.snapshot(drain.os.native("$r/dev"))? == before
         // A confirmation to delete does not work to move.
         assert drain.fixture.move_all(mut g)?.done.len() == 1
         let q = g.plan_purge([g.view().held[0].id.clone()], now)?
@@ -81,14 +81,14 @@ test "a candidate that changed after the scan is skipped" {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        drain.fixture.cargo("$r\\dev\\vein", 100_000)?
+        drain.fixture.cargo(drain.os.native("$r/dev/vein"), 100_000)?
         let g = drain.fixture.engine(r)?
         let p = g.plan_move(drain.fixture.caches(g), drain.fixture.now())?
-        drain.fixture.file("${drain.fixture.incremental("$r\\dev\\vein")}\\${drain.fixture.CRATE}\\${drain.fixture.SESSION}\\otro.o", 1_000)?
+        drain.fixture.file(drain.os.native("${drain.fixture.incremental("$r/dev/vein")}/${drain.fixture.CRATE}/${drain.fixture.SESSION}/otro.o"), 1_000)?
         let o = g.run_move(p.id, drain.fixture.now() + 60_000, drain.fixture.go(), { _ => () })?
         assert o.done.is_empty() && o.skipped.len() == 1
         assert o.skipped[0].blocked.contains("changed")
-        assert !drain.os.gone(drain.fixture.incremental("$r\\dev\\vein"))
+        assert !drain.os.gone(drain.fixture.incremental(drain.os.native("$r/dev/vein")))
         assert g.view().held.is_empty() && drain.fixture.slots(r) == 0
     }
 }
@@ -98,28 +98,28 @@ test "if the candidate becomes a junction, the witness stays intact" {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        drain.fixture.cargo("$r\\dev\\vein", 100_000)?
-        drain.fixture.cargo("$r\\testigo", 100_000)?
-        let before = drain.fixture.snapshot("$r\\testigo")?
+        drain.fixture.cargo(drain.os.native("$r/dev/vein"), 100_000)?
+        drain.fixture.cargo(drain.os.native("$r/testigo"), 100_000)?
+        let before = drain.fixture.snapshot(drain.os.native("$r/testigo"))?
         let g = drain.fixture.engine(r)?
-        let cache = drain.fixture.incremental("$r\\dev\\vein")
+        let cache = drain.fixture.incremental(drain.os.native("$r/dev/vein"))
         // The candidate itself.
         let p = g.plan_move(drain.fixture.caches(g), drain.fixture.now())?
-        std.sys.Fs.rename(cache, "$r\\apartada")?
-        assert drain.fixture.command(["mklink", "/J", cache.clone(), drain.fixture.incremental("$r\\testigo")])
+        std.sys.Fs.rename(cache, drain.os.native("$r/apartada"))?
+        assert drain.fixture.link(cache.clone(), drain.fixture.incremental(drain.os.native("$r/testigo")))
         let o = g.run_move(p.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?
         assert o.done.is_empty() && o.skipped.len() == 1
-        assert drain.fixture.command(["rmdir", cache.clone()])
-        std.sys.Fs.rename("$r\\apartada", cache)?
+        assert drain.fixture.unlink(cache.clone())
+        std.sys.Fs.rename(drain.os.native("$r/apartada"), cache)?
         // A folder further up.
         let q = g.plan_move(drain.fixture.caches(g), drain.fixture.now())?
         assert q.count == 1
-        std.sys.Fs.rename("$r\\dev\\vein\\target\\debug", "$r\\apartada")?
-        assert drain.fixture.command(["mklink", "/J", "$r\\dev\\vein\\target\\debug", "$r\\testigo\\target\\debug"])
+        std.sys.Fs.rename(drain.os.native("$r/dev/vein/target/debug"), drain.os.native("$r/apartada"))?
+        assert drain.fixture.link(drain.os.native("$r/dev/vein/target/debug"), drain.os.native("$r/testigo/target/debug"))
         let o2 = g.run_move(q.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?
         assert o2.done.is_empty() && o2.skipped[0].blocked.contains("link")
-        assert drain.fixture.command(["rmdir", "$r\\dev\\vein\\target\\debug"])
-        assert drain.fixture.snapshot("$r\\testigo")? == before
+        assert drain.fixture.unlink(drain.os.native("$r/dev/vein/target/debug"))
+        assert drain.fixture.snapshot(drain.os.native("$r/testigo"))? == before
     }
 }
 
@@ -128,15 +128,18 @@ test "open files and Cargo locks prevent the move" {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        drain.fixture.cargo("$r\\dev\\vein", 100_000)?
+        drain.fixture.cargo(drain.os.native("$r/dev/vein"), 100_000)?
         let g = drain.fixture.engine(r)?
-        let cache = drain.fixture.incremental("$r\\dev\\vein")
-        let busy = drain.os.open("$cache\\${drain.fixture.CRATE}\\${drain.fixture.SESSION}\\dep-graph.bin", .Look, true)?
-        let o = drain.fixture.move_all(mut g)?
+        let cache = drain.fixture.incremental(drain.os.native("$r/dev/vein"))
+        let busy = drain.os.open(drain.os.native("$cache/${drain.fixture.CRATE}/${drain.fixture.SESSION}/dep-graph.bin"), .Look, true)?
+        // Only Windows stops a folder with open files from moving. Elsewhere the move does not disturb them.
+        if std.os.target() is .Windows {
+            let o = drain.fixture.move_all(mut g)?
+            assert o.done.is_empty() && o.skipped[0].blocked == "another program has its files open"
+            assert !drain.os.gone(cache) && g.view().held.is_empty() && drain.fixture.slots(r) == 0
+        }
         drain.os.close(busy)
-        assert o.done.is_empty() && o.skipped[0].blocked == "another program has its files open"
-        assert !drain.os.gone(cache) && g.view().held.is_empty() && drain.fixture.slots(r) == 0
-        let .Some(l) = drain.os.try_lock("$r\\dev\\vein\\target\\debug\\.cargo-lock")? else { assert false; return }
+        let .Some(l) = drain.os.try_lock(drain.os.native("$r/dev/vein/target/debug/.cargo-lock"))? else { assert false; return }
         let o2 = drain.fixture.move_all(mut g)?
         drain.os.close(l)
         assert o2.skipped[0].blocked == "Cargo is using it right now"
@@ -149,17 +152,17 @@ test "what Git tracks and what was hidden after the scan is not moved" {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        drain.fixture.cargo("$r\\dev\\con-git", 100_000)?
-        drain.fixture.cargo("$r\\dev\\otro", 100_000)?
-        assert drain.fixture.command(["git", "-C", "$r\\dev\\con-git", "init", "-q"])
-        assert drain.fixture.command(["git", "-C", "$r\\dev\\con-git", "add", "-f", "target/debug/incremental"])
+        drain.fixture.cargo(drain.os.native("$r/dev/con-git"), 100_000)?
+        drain.fixture.cargo(drain.os.native("$r/dev/otro"), 100_000)?
+        assert drain.fixture.command(["git", "-C", drain.os.native("$r/dev/con-git"), "init", "-q"])
+        assert drain.fixture.command(["git", "-C", drain.os.native("$r/dev/con-git"), "add", "-f", "target/debug/incremental"])
         let g = drain.fixture.engine(r)?
         assert drain.fixture.caches(g).len() == 1
         let p = g.plan_move(drain.fixture.caches(g), drain.fixture.now())?
-        g.exclude_path("$r\\dev\\otro")?
+        g.exclude_path(drain.os.native("$r/dev/otro"))?
         let o = g.run_move(p.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?
         assert o.done.is_empty() && o.skipped[0].blocked == "it is hidden"
-        assert !drain.os.gone(drain.fixture.incremental("$r\\dev\\otro"))
+        assert !drain.os.gone(drain.fixture.incremental(drain.os.native("$r/dev/otro")))
     }
 }
 
@@ -168,12 +171,12 @@ test "a conflict keeps both versions" {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        drain.fixture.cargo("$r\\dev\\vein", 100_000)?
-        let cache = drain.fixture.incremental("$r\\dev\\vein")
+        drain.fixture.cargo(drain.os.native("$r/dev/vein"), 100_000)?
+        let cache = drain.fixture.incremental(drain.os.native("$r/dev/vein"))
         let original = drain.fixture.snapshot(cache)?
         let g = drain.fixture.engine(r)?
         assert drain.fixture.move_all(mut g)?.done.len() == 1
-        drain.fixture.file("$cache\\${drain.fixture.CRATE}\\${drain.fixture.SESSION}\\dep-graph.bin", 777)?
+        drain.fixture.file(drain.os.native("$cache/${drain.fixture.CRATE}/${drain.fixture.SESSION}/dep-graph.bin"), 777)?
         let rebuilt = drain.fixture.snapshot(cache)?
         let id = g.view().held[0].id.clone()
         assert g.restore(id, false)? is .Conflict { .. }
@@ -192,21 +195,21 @@ test "restoring recreates missing folders and crosses no links" {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        drain.fixture.cargo("$r\\dev\\vein", 100_000)?
-        drain.fixture.file("$r\\testigo\\nota.txt", 10)?
-        let cache = drain.fixture.incremental("$r\\dev\\vein")
+        drain.fixture.cargo(drain.os.native("$r/dev/vein"), 100_000)?
+        drain.fixture.file(drain.os.native("$r/testigo/nota.txt"), 10)?
+        let cache = drain.fixture.incremental(drain.os.native("$r/dev/vein"))
         let original = drain.fixture.snapshot(cache)?
-        let witness = drain.fixture.snapshot("$r\\testigo")?
+        let witness = drain.fixture.snapshot(drain.os.native("$r/testigo"))?
         let g = drain.fixture.engine(r)?
         assert drain.fixture.move_all(mut g)?.done.len() == 1
         let id = g.view().held[0].id.clone()
-        std.sys.Fs.remove_tree("$r\\dev\\vein\\target\\debug")?
-        assert drain.fixture.command(["mklink", "/J", "$r\\dev\\vein\\target\\debug", "$r\\testigo"])
+        std.sys.Fs.remove_tree(drain.os.native("$r/dev/vein/target/debug"))?
+        assert drain.fixture.link(drain.os.native("$r/dev/vein/target/debug"), drain.os.native("$r/testigo"))
         let through = try { let _ = g.restore(id, false)?; true } catch { drain.store.Problem { .. } => false }
-        assert !through && drain.fixture.snapshot("$r\\testigo")? == witness
+        assert !through && drain.fixture.snapshot(drain.os.native("$r/testigo"))? == witness
         assert g.view().held[0].state == .Quarantined
-        assert drain.fixture.command(["rmdir", "$r\\dev\\vein\\target\\debug"])
-        std.sys.Fs.remove_tree("$r\\dev\\vein\\target")?
+        assert drain.fixture.unlink(drain.os.native("$r/dev/vein/target/debug"))
+        std.sys.Fs.remove_tree(drain.os.native("$r/dev/vein/target"))?
         assert g.restore(id, false)? is .Done { .. }
         assert drain.fixture.snapshot(cache)? == original
     }
@@ -217,8 +220,8 @@ test "deleting asks for its own confirmation and counts what was freed" {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        drain.fixture.cargo("$r\\dev\\uno", 300_000)?
-        drain.fixture.cargo("$r\\dev\\dos", 200_000)?
+        drain.fixture.cargo(drain.os.native("$r/dev/uno"), 300_000)?
+        drain.fixture.cargo(drain.os.native("$r/dev/dos"), 200_000)?
         let g = drain.fixture.engine(r)?
         assert drain.fixture.move_all(mut g)?.done.len() == 2
         let held = g.view().held
@@ -243,21 +246,21 @@ test "an altered quarantine is not deleted" {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        drain.fixture.cargo("$r\\dev\\vein", 100_000)?
+        drain.fixture.cargo(drain.os.native("$r/dev/vein"), 100_000)?
         let g = drain.fixture.engine(r)?
         assert drain.fixture.move_all(mut g)?.done.len() == 1
         let h = g.view().held[0].clone()
-        drain.fixture.file("${h.dest}\\agregado.txt", 100)?
+        drain.fixture.file(drain.os.native("${h.dest}/agregado.txt"), 100)?
         let p = g.plan_purge([h.id.clone()], drain.fixture.now())?
         assert p.count == 0 && p.items[0].blocked.contains("changed")
         assert g.run_purge(p.id, drain.fixture.now(), drain.fixture.go(), std.sync.Atomic.new(0u64), { _ => () })?.done.is_empty()
-        assert !drain.os.gone("${h.dest}\\agregado.txt")
+        assert !drain.os.gone(drain.os.native("${h.dest}/agregado.txt"))
         // A different folder with the same name is not touched either.
-        std.sys.Fs.rename(h.dest, "$r\\apartada")?
-        drain.fixture.file("${h.dest}\\ajeno.txt", 100)?
+        std.sys.Fs.rename(h.dest, drain.os.native("$r/apartada"))?
+        drain.fixture.file(drain.os.native("${h.dest}/ajeno.txt"), 100)?
         assert g.plan_purge([h.id.clone()], drain.fixture.now())?.count == 0
         let ok = try { let _ = g.restore(h.id, false)?; true } catch { drain.store.Problem { .. } => false }
-        assert !ok && !drain.os.gone("${h.dest}\\ajeno.txt")
+        assert !ok && !drain.os.gone(drain.os.native("${h.dest}/ajeno.txt"))
     }
 }
 
@@ -268,8 +271,8 @@ test "interruption before and after moving" {
             let t = std.r#test.TempDir.with_prefix("drain")?
             defer std.r#test.TempDir.close_quiet(move t)
             let r = drain.fixture.root(t)?
-            drain.fixture.cargo("$r\\dev\\vein", 100_000)?
-            let before = drain.fixture.snapshot("$r\\dev")?
+            drain.fixture.cargo(drain.os.native("$r/dev/vein"), 100_000)?
+            let before = drain.fixture.snapshot(drain.os.native("$r/dev"))?
             let g = drain.fixture.engine(r)?
             g.fault = cut
             assert drain.fixture.move_all(mut g)?.skipped[0].blocked == drain.quarantine.CUT
@@ -281,7 +284,7 @@ test "interruption before and after moving" {
                 assert h.restore(held[0].id, false)? is .Done { .. }
             }
             assert h.view().held.is_empty()
-            assert drain.fixture.snapshot("$r\\dev")? == before
+            assert drain.fixture.snapshot(drain.os.native("$r/dev"))? == before
             assert drain.fixture.slots(r) == 0
         }
     }
@@ -294,8 +297,8 @@ test "interruption while restoring" {
             let t = std.r#test.TempDir.with_prefix("drain")?
             defer std.r#test.TempDir.close_quiet(move t)
             let r = drain.fixture.root(t)?
-            drain.fixture.cargo("$r\\dev\\vein", 100_000)?
-            let cache = drain.fixture.incremental("$r\\dev\\vein")
+            drain.fixture.cargo(drain.os.native("$r/dev/vein"), 100_000)?
+            let cache = drain.fixture.incremental(drain.os.native("$r/dev/vein"))
             let before = drain.fixture.snapshot(cache)?
             let g = drain.fixture.engine(r)?
             assert drain.fixture.move_all(mut g)?.done.len() == 1
@@ -320,7 +323,7 @@ test "an interrupted deletion can only be finished" {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        drain.fixture.cargo("$r\\dev\\vein", 100_000)?
+        drain.fixture.cargo(drain.os.native("$r/dev/vein"), 100_000)?
         let g = drain.fixture.engine(r)?
         assert drain.fixture.move_all(mut g)?.done.len() == 1
         let id = g.view().held[0].id.clone()
@@ -346,18 +349,18 @@ test "another volume uses its own quarantine" {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        let out = "$other\\drain-otro-${std.sys.Clock.now()}"
-        drain.fixture.cargo("$out\\dev\\vein", 200_000)?
+        let out = drain.os.native("$other/drain-otro-${std.sys.Clock.now()}")
+        drain.fixture.cargo(drain.os.native("$out/dev/vein"), 200_000)?
         let c = drain.fixture.config(r)
         c.volume_base = out.clone()
         let g = drain.engine.open(c)?
-        g.add_root("$out\\dev", .Folder)?
+        g.add_root(drain.os.native("$out/dev"), .Folder)?
         drain.fixture.measure(mut g)?
-        let before = drain.fixture.snapshot("$out\\dev")?
+        let before = drain.fixture.snapshot(drain.os.native("$out/dev"))?
         assert drain.fixture.move_all(mut g)?.done.len() == 1
-        assert !drain.os.gone("$out\\.drain-quarantine") && drain.fixture.slots(r) == 0
+        assert !drain.os.gone(drain.os.native("$out/.drain-quarantine")) && drain.fixture.slots(r) == 0
         assert g.restore(g.view().held[0].id.clone(), false)? is .Done { .. }
-        assert drain.fixture.snapshot("$out\\dev")? == before
+        assert drain.fixture.snapshot(drain.os.native("$out/dev"))? == before
         std.sys.Fs.remove_tree(out)?
     }
 }
@@ -367,18 +370,18 @@ test "full node_modules: clean, restore exactly, and free" {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        drain.fixture.next("$r\\dev\\sitio")?
-        for i in 0..300u64 { drain.fixture.file("$r\\dev\\sitio\\node_modules\\@grupo\\p$i\\package.json", 5_000)? }
-        let before = drain.fixture.snapshot("$r\\dev")?
+        drain.fixture.next(drain.os.native("$r/dev/sitio"))?
+        for i in 0..300u64 { drain.fixture.file(drain.os.native("$r/dev/sitio/node_modules/@grupo/p$i/package.json"), 5_000)? }
+        let before = drain.fixture.snapshot(drain.os.native("$r/dev"))?
         let g = drain.fixture.engine(r)?
         let id = drain.fixture.row(g, .NodeModules)
         let p = g.plan_move([id], drain.fixture.now())?
         assert p.count == 1
         let done = g.run_move(p.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?
-        assert done.done.len() == 1 && drain.os.gone("$r\\dev\\sitio\\node_modules")
+        assert done.done.len() == 1 && drain.os.gone(drain.os.native("$r/dev/sitio/node_modules"))
         // The result names the quarantine item: that is enough to free it right away.
         assert g.restore(done.done[0].id, false)? is .Done { .. }
-        assert drain.fixture.snapshot("$r\\dev")? == before
+        assert drain.fixture.snapshot(drain.os.native("$r/dev"))? == before
 
         drain.fixture.measure(mut g, 1000)?
         let q = g.plan_move([drain.fixture.row(g, .NodeModules)], drain.fixture.now())?
@@ -387,7 +390,7 @@ test "full node_modules: clean, restore exactly, and free" {
         assert purge.count == 1
         let freed = g.run_purge(purge.id, drain.fixture.now(), drain.fixture.go(), std.sync.Atomic.new(0u64), { _ => () })?
         assert freed.skipped.is_empty() && freed.bytes == p.bytes && g.view().freed == p.bytes && g.view().star
-        assert !drain.os.gone("$r\\dev\\sitio\\package.json") && drain.fixture.slots(r) == 0
+        assert !drain.os.gone(drain.os.native("$r/dev/sitio/package.json")) && drain.fixture.slots(r) == 0
     }
 }
 
@@ -396,23 +399,25 @@ test "node_modules that is not offered or is stopped" {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        for n in ["ajena", "cambia", "enlace", "suelta", "versionada"] { drain.fixture.next("$r\\dev\\$n")? }
-        drain.fixture.file("$r\\dev\\ajena\\node_modules\\mis notas\\tesis.docx", 40_000)?
-        std.sys.Fs.remove("$r\\dev\\suelta\\package-lock.json")?
-        drain.fixture.cargo("$r\\testigo", 50_000)?
-        assert drain.fixture.command(["mklink", "/J", "$r\\dev\\enlace\\node_modules\\local", "$r\\testigo"])
-        assert drain.fixture.command(["git", "-C", "$r\\dev\\versionada", "init", "-q"])
-        assert drain.fixture.command(["git", "-C", "$r\\dev\\versionada", "add", "-f", "node_modules"])
+        for n in ["ajena", "cambia", "enlace", "suelta", "versionada"] { drain.fixture.next(drain.os.native("$r/dev/$n"))? }
+        drain.fixture.file(drain.os.native("$r/dev/ajena/node_modules/mis notas/tesis.docx"), 40_000)?
+        std.sys.Fs.remove(drain.os.native("$r/dev/suelta/package-lock.json"))?
+        drain.fixture.cargo(drain.os.native("$r/testigo"), 50_000)?
+        assert drain.fixture.link(drain.os.native("$r/dev/enlace/node_modules/local"), drain.os.native("$r/testigo"))
+        assert drain.fixture.command(["git", "-C", drain.os.native("$r/dev/versionada"), "init", "-q"])
+        assert drain.fixture.command(["git", "-C", drain.os.native("$r/dev/versionada"), "add", "-f", "node_modules"])
         let g = drain.fixture.engine(r)?
         let .Some(v) = g.view().results else { assert false; return }
         let seen: u64 = 0
         for x in v.rows {
             if x.e.kind != .NodeModules { continue }
             seen += 1
+            // Outside Windows it is one more file of the folder: the next test follows it to the end.
+            if x.e.project == "enlace" && !(std.os.target() is .Windows) { continue }
             if x.e.project == "enlace" { assert !x.e.movable && x.e.blocked.contains("links"); continue }
             if x.e.project == "suelta" { assert !x.e.movable && x.e.blocked.contains("lockfile"); continue }
             assert x.e.movable
-            if x.e.project == "cambia" { drain.fixture.file("$r\\dev\\cambia\\node_modules\\left-pad\\nuevo.js", 9_000)? }
+            if x.e.project == "cambia" { drain.fixture.file(drain.os.native("$r/dev/cambia/node_modules/left-pad/nuevo.js"), 9_000)? }
             let p = g.plan_move([x.id.clone()], drain.fixture.now())?
             let why = p.items[0].blocked
             assert p.count == 0 && why.contains(if x.e.project == "ajena" { "not installed packages" } else if x.e.project == "cambia" { "changed since" } else { "tracked by Git" })
@@ -421,16 +426,47 @@ test "node_modules that is not offered or is stopped" {
     }
 }
 
+test "deleting node_modules removes its symbolic links and nothing behind them" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        let at = "$r/dev/sitio"
+        drain.fixture.next(at)?
+        drain.fixture.cargo("$r/testigo", 50_000)?
+        std.sys.Fs.make_dir_all("$at/node_modules/.bin")?
+        assert drain.fixture.link("$at/node_modules/.bin/pad", "../left-pad/index.js")
+        assert drain.fixture.link("$at/node_modules/local", "$r/testigo") && drain.fixture.link("$at/node_modules/.bin/roto", "$r/nada")
+        let before = drain.fixture.snapshot("$r/testigo")?
+        let g = drain.fixture.engine(r)?
+        let p = g.plan_move([drain.fixture.row(g, .NodeModules)], drain.fixture.now())?
+        assert p.count == 1
+        let done = g.run_move(p.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?
+        assert done.done.len() == 1
+        // Restored, the links still lead to the same place.
+        assert g.restore(done.done[0].id, false)? is .Done { .. }
+        assert std.sys.Fs.stat("$at/node_modules/.bin/pad")?.len == 50_000 && std.sys.Fs.exists("$at/node_modules/local/Cargo.toml")?
+        drain.fixture.measure(mut g, 1000)?
+        let q = g.plan_move([drain.fixture.row(g, .NodeModules)], drain.fixture.now())?
+        let out = g.run_move(q.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?
+        let purge = g.plan_purge([out.done[0].id.clone()], drain.fixture.now())?
+        let freed = g.run_purge(purge.id, drain.fixture.now(), drain.fixture.go(), std.sync.Atomic.new(0u64), { _ => () })?
+        assert freed.done.len() == 1 && drain.fixture.slots(r) == 0
+        assert drain.os.gone("$at/node_modules") && drain.fixture.snapshot("$r/testigo")? == before
+    }
+}
+
 test "Rust intermediates go away and the executables stay" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        let at = "$r\\dev\\vein"
+        let at = drain.os.native("$r/dev/vein")
         drain.fixture.cargo(at, 100_000)?
-        drain.fixture.file("$at\\target\\debug\\build\\ring-1f2e3d4c5b6a7980\\out\\ring.lib", 40_000)?
+        drain.fixture.file(drain.os.native("$at/target/debug/build/ring-1f2e3d4c5b6a7980/out/ring.lib"), 40_000)?
         // Cargo links the final executable to the one in deps: both names are the same file.
-        assert drain.fixture.command(["mklink", "/H", "$at\\target\\debug\\deps\\app-02f1a9c3d4e5b6a7.exe", "$at\\target\\debug\\app.exe"])
+        assert drain.fixture.hard_link(drain.os.native("$at/target/debug/deps/app-02f1a9c3d4e5b6a7.exe"), drain.os.native("$at/target/debug/app.exe"))
         let g = drain.fixture.engine(r)?
         let p = g.plan_move(drain.fixture.movable(g), drain.fixture.now())?
         assert p.count == 3 && p.items.len() == 3
@@ -441,7 +477,7 @@ test "Rust intermediates go away and the executables stay" {
         let q = g.plan_purge(ids, drain.fixture.now())?
         let freed = g.run_purge(q.id, drain.fixture.now(), drain.fixture.go(), std.sync.Atomic.new(0u64), { _ => () })?
         // The executable is still whole and its space does not count as freed.
-        assert freed.done.len() == 3 && std.sys.Fs.stat("$at\\target\\debug\\app.exe")?.len == 60_000
+        assert freed.done.len() == 3 && std.sys.Fs.stat(drain.os.native("$at/target/debug/app.exe"))?.len == 60_000
         assert freed.bytes < 100_000 + 5_000 + 90_000 + 40_000 + 4 * 4096 && g.view().freed == freed.bytes
     }
 }
@@ -451,8 +487,8 @@ test "stopping leaves the rest in its place and says so" {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        drain.fixture.cargo("$r\\dev\\uno", 100_000)?
-        drain.fixture.cargo("$r\\dev\\dos", 100_000)?
+        drain.fixture.cargo(drain.os.native("$r/dev/uno"), 100_000)?
+        drain.fixture.cargo(drain.os.native("$r/dev/dos"), 100_000)?
         let g = drain.fixture.engine(r)?
         let out = drain.fixture.move_all(mut g)?
         let ids: Vec<str> = []

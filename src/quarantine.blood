@@ -127,7 +127,7 @@ pub fn hold(mut s: drain.store.Store, bases: Bases, e: drain.scan.Entry, root: s
         drain.os.close(into)
         into_open = false
         let _ = remove_slot(slot)
-        stop(if code == 5 || code == 32 { "another program has its files open" } else { "Windows did not allow moving it (${drain.os.Fail { code }.text()})" })?
+        stop(if std.os.target() is .Windows && (code == 5 || code == 32) { "another program has its files open" } else { "the system did not allow moving it (${drain.os.Fail { code }.text()})" })?
     }
     if fault == .AfterMove { stop(CUT)? }
     drain.os.close(checked.handle)
@@ -209,7 +209,7 @@ pub fn restore(mut s: drain.store.Store, mut h: drain.store.Held, aside: bool, f
     let open = true
     defer { if open { drain.os.close(handle) } }
     if !h.print.same_place(info) { stop("what is in quarantine is not what Drain put there")? }
-    let intact = try { drain.tree.read(handle, h.kind.bulky())?.print(info) == h.print } catch { drain.tree.Blocked { .. } => false }
+    let intact = try { drain.tree.read(handle, h.kind.bulky(), h.kind.allows_symlinks())?.print(info) == h.print } catch { drain.tree.Blocked { .. } => false }
     let .Some(parent) = drain.os.parent(h.original) else { stop("the destination is not valid")?; return Restored.Conflict { path: "" } }
     ensure_parent(h.root, parent)?
     let (into, _) = drain.tree.open_exact(parent, .Receive, true)?
@@ -222,13 +222,13 @@ pub fn restore(mut s: drain.store.Store, mut h: drain.store.Held, aside: bool, f
     h.note = ""
     save(mut s, h)?
     if fault == .AfterRestoreJournal { stop(CUT)? }
-    // Windows rejects the move if the name already exists: there is no way to overwrite anything.
+    // The system rejects the move if the name already exists: there is no way to overwrite anything.
     let code = try { drain.os.move_into(handle, into, name)?; 0 } catch { drain.os.Fail { code } => code }
     if code != 0 {
         h.state = .Quarantined
         save(mut s, h)?
         if code == 80 || code == 183 || (code == 5 && !drain.os.gone(target)) { return Restored.Conflict { path: target } }
-        stop("Windows did not allow restoring it (${drain.os.Fail { code }.text()})")?
+        stop("the system did not allow restoring it (${drain.os.Fail { code }.text()})")?
     }
     if fault == .AfterRestoreMove { stop(CUT)? }
     drain.os.close(handle)
@@ -246,7 +246,7 @@ priv fn verify(h: drain.store.Held) -> (drain.os.Handle, drain.tree.Tree) needs 
     let (handle, info) = drain.tree.open_exact(h.dest, .Move, true)?
     errdefer drain.os.close(handle)
     if !h.print.same_place(info) { stop("what is in quarantine is not what Drain put there")? }
-    let tree = drain.tree.read(handle, h.kind.bulky())?
+    let tree = drain.tree.read(handle, h.kind.bulky(), h.kind.allows_symlinks())?
     if h.state == .Quarantined {
         if tree.print(info) != h.print { stop("its contents changed since it was moved")? }
         return (handle, tree)
@@ -321,12 +321,13 @@ priv fn purge_dir(dir: drain.os.Handle, prefix: str, tree: drain.tree.Tree, know
 
 priv fn purge_items(dir: drain.os.Handle, items: Vec<drain.os.Item>, prefix: str, tree: drain.tree.Tree, known: Map<str, u64>, quick: bool, spread: bool, tally: std.sync.Atomic<u64>, mut freed: u64, fault: Fault) needs { drain.os.Files, std.tasks.Tasks } fails { drain.tree.Blocked } {
     for item in items {
-        let rel = if prefix.is_empty() { item.name.clone() } else { "$prefix\\${item.name}" }
+        let rel = if prefix.is_empty() { item.name.clone() } else { drain.os.join(prefix, item.name) }
         let access: drain.os.Access = if item.is_dir() { .Move } else { .Delete }
         let child = drain.os.open_child(dir, item.name, access, item.is_dir(), true) catch { f => { fail drain.tree.Blocked { why: "a file could not be opened (${f.text()})" } } }
         defer drain.os.close(child)
         let info = drain.os.info(child) catch { f => { fail drain.tree.Blocked { why: f.text() } } }
-        if info.is_link() { stop("a link appeared")? }
+        // A link that was recorded goes away itself. What it points to is not touched.
+        if info.is_link() && !(info.is_symlink() && known.contains(rel)) { stop("a link appeared")? }
         if info.is_dir() { purge_dir(child, rel, tree, known, quick, spread, tally, mut freed, fault)? }
         else {
             // The listing of a folder can lag behind on the size and date of a file with

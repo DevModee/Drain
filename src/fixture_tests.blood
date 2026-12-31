@@ -20,34 +20,34 @@ pub fn dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.F
 
 /// Rust project with an executable and an incremental cache of `size` bytes.
 pub fn cargo(at: str, size: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
-    file("$at\\Cargo.toml", 40)?
-    file("$at\\src\\main.rs", 200)?
-    file("$at\\target\\.rustc_info.json", 100)?
-    file("$at\\target\\CACHEDIR.TAG", 177)?
-    file("$at\\target\\debug\\.cargo-lock", 0)?
-    file("$at\\target\\debug\\app.exe", 60_000)?
-    file("$at\\target\\debug\\deps\\app.o", 90_000)?
-    let inc = "$at\\target\\debug\\incremental\\$CRATE"
-    file("$inc\\s-hpl67be6wl-1e4vx32.lock", 0)?
-    file("$inc\\$SESSION\\dep-graph.bin", size)?
-    file("$inc\\$SESSION\\query-cache.bin", 5_000)?
+    file(drain.os.native("$at/Cargo.toml"), 40)?
+    file(drain.os.native("$at/src/main.rs"), 200)?
+    file(drain.os.native("$at/target/.rustc_info.json"), 100)?
+    file(drain.os.native("$at/target/CACHEDIR.TAG"), 177)?
+    file(drain.os.native("$at/target/debug/.cargo-lock"), 0)?
+    file(drain.os.native("$at/target/debug/app.exe"), 60_000)?
+    file(drain.os.native("$at/target/debug/deps/app.o"), 90_000)?
+    let inc = drain.os.native("$at/target/debug/incremental/$CRATE")
+    file(drain.os.native("$inc/s-hpl67be6wl-1e4vx32.lock"), 0)?
+    file(drain.os.native("$inc/$SESSION/dep-graph.bin"), size)?
+    file(drain.os.native("$inc/$SESSION/query-cache.bin"), 5_000)?
 }
 
-pub fn incremental(at: str) -> str { "$at\\target\\debug\\incremental" }
+pub fn incremental(at: str) -> str { drain.os.native("$at/target/debug/incremental") }
 
 /// Next.js project with a webpack cache, a data cache and dependencies.
 pub fn next(at: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    file("$at\\package.json", 80)?
-    file("$at\\next.config.mjs", 30)?
-    file("$at\\.next\\BUILD_ID", 20)?
-    file("$at\\.next\\server\\page.js", 40_000)?
-    file("$at\\.next\\cache\\webpack\\client-development\\0.pack.gz", 70_000)?
-    file("$at\\.next\\cache\\webpack\\client-development\\index.pack.gz", 3_000)?
-    file("$at\\.next\\cache\\fetch-cache\\abc", 30_000)?
-    file("$at\\package-lock.json", 900)?
-    file("$at\\node_modules\\.package-lock.json", 500)?
-    file("$at\\node_modules\\left-pad\\package.json", 300)?
-    file("$at\\node_modules\\left-pad\\index.js", 50_000)?
+    file(drain.os.native("$at/package.json"), 80)?
+    file(drain.os.native("$at/next.config.mjs"), 30)?
+    file(drain.os.native("$at/.next/BUILD_ID"), 20)?
+    file(drain.os.native("$at/.next/server/page.js"), 40_000)?
+    file(drain.os.native("$at/.next/cache/webpack/client-development/0.pack.gz"), 70_000)?
+    file(drain.os.native("$at/.next/cache/webpack/client-development/index.pack.gz"), 3_000)?
+    file(drain.os.native("$at/.next/cache/fetch-cache/abc"), 30_000)?
+    file(drain.os.native("$at/package-lock.json"), 900)?
+    file(drain.os.native("$at/node_modules/.package-lock.json"), 500)?
+    file(drain.os.native("$at/node_modules/left-pad/package.json"), 300)?
+    file(drain.os.native("$at/node_modules/left-pad/index.js"), 50_000)?
 }
 
 pub fn no_progress(_p: drain.scan.Progress) {}
@@ -80,13 +80,26 @@ pub fn logical(o: drain.scan.Output) -> u64 {
     n
 }
 
-/// Runs a Windows command to prepare a case. Returns whether it went well.
+/// Runs a command to prepare a case. Returns whether it went well.
 pub fn command(line: Vec<str>) -> bool needs { std.sys.Process } {
-    let c = std.sys.command("cmd.exe")
-    c.args.push("/d")
-    c.args.push("/c")
-    for a in line { c.args.push(a.clone()) }
+    let windows = std.os.target() is .Windows
+    let c = std.sys.command(if windows { "cmd.exe" } else { line[0].clone() })
+    if windows { c.args.push("/d"); c.args.push("/c") }
+    for i in 0..line.len() { if windows || i > 0 { c.args.push(line[i].clone()) } }
     try { let _ = std.sys.Process.run(c)?; true } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => false }
+}
+
+/// A junction on Windows, a symbolic link on the rest.
+pub fn link(at: str, to: str) -> bool needs { std.sys.Process } {
+    if std.os.target() is .Windows { command(["mklink", "/J", at.clone(), to.clone()]) } else { command(["ln", "-s", to.clone(), at.clone()]) }
+}
+
+pub fn hard_link(at: str, to: str) -> bool needs { std.sys.Process } {
+    if std.os.target() is .Windows { command(["mklink", "/H", at.clone(), to.clone()]) } else { command(["ln", to.clone(), at.clone()]) }
+}
+
+pub fn unlink(at: str) -> bool needs { std.sys.Process } {
+    if std.os.target() is .Windows { command(["rmdir", at.clone()]) } else { command(["rm", at.clone()]) }
 }
 
 pub fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
@@ -98,12 +111,12 @@ pub fn snapshot(path: str) -> str needs { drain.os.Files } fails { drain.os.Fail
     drain.tree.read(h)?.manifest()
 }
 
-pub fn config(r: str) -> drain.engine.Config { drain.engine.Config { data: "$r\\datos", quiet_ms: 0, drives: false } }
+pub fn config(r: str) -> drain.engine.Config { drain.engine.Config { data: drain.os.native("$r/datos"), quiet_ms: 0, drives: false } }
 
 /// Isolated engine with `r\dev` as its only folder, already measured.
 pub fn engine(r: str) -> drain.engine.Engine needs { drain.os.Files, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { drain.store.Problem } {
     let g = drain.engine.open(config(r))?
-    g.add_root("$r\\dev", .Folder)?
+    g.add_root(drain.os.native("$r/dev"), .Folder)?
     measure(mut g)?
     g
 }
@@ -140,7 +153,7 @@ pub fn move_all(mut g: drain.engine.Engine) -> drain.engine.Report needs { drain
 
 /// Number of items still in the quarantine folder.
 pub fn slots(r: str) -> u64 needs { std.sys.Fs } {
-    let names = std.sys.Fs.list("$r\\datos\\quarantine") catch { std.sys.IoError { .. } => [] }
+    let names = std.sys.Fs.list(drain.os.native("$r/datos/quarantine")) catch { std.sys.IoError { .. } => [] }
     names.len()
 }
 
