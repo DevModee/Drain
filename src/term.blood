@@ -1,0 +1,164 @@
+/// What both faces of the terminal share: colors, columns and the mark in characters.
+namespace drain.term
+
+/// From empty to full. Every character takes one cell.
+const RAMP: str = " .:-=+*#%@"
+/// Pixels the mark is drawn with before it becomes characters.
+const SIDE: u64 = 120
+
+/// What a text says with its color.
+@derive(Copy)
+pub enum Tone { Plain, Dim, Hot, Warn, Good, Bad, Art(f32) }
+
+/// A piece of a line.
+pub struct Bit { pub text: str, pub tone: Tone = .Plain, pub bold: bool = false }
+
+pub fn bit(text: str, tone: Tone = .Plain, bold: bool = false) -> Bit { Bit { text: text.clone(), tone, bold } }
+
+/// `.None` is the color the terminal already writes with.
+pub fn Tone.rgb(t: Tone, light: bool) -> Option<u32> {
+    match t {
+        .Plain => .None
+        .Dim => .Some(if light { 0x6B6868 } else { 0x8F8C8C })
+        .Hot => .Some(if light { 0xD63F1C } else { 0xFF5C37 })
+        .Warn => .Some(if light { 0x9A6412 } else { 0xEFBB71 })
+        .Good => .Some(if light { 0x1F7A5A } else { 0x6FD3B0 })
+        .Bad => .Some(if light { 0xB3261E } else { 0xFF8A92 })
+        .Art(at) => .Some(drain.orb.ink(at))
+    }
+}
+
+/// Colors the terminal understands.
+@derive(Copy)
+pub struct Paint { pub depth: std.sys.ColorDepth = .Mono }
+
+/// The colors of this terminal, or none if the output goes somewhere else.
+pub fn paint(fd: i32) -> Paint needs { std.sys.Stdio, std.sys.Env, drain.os.Files } {
+    if !std.sys.Stdio.is_tty(fd) || !(std.sys.Env.var("NO_COLOR") ?? "").is_empty() { return Paint {} }
+    if std.os.target() is .Windows { return Paint { depth: if drain.os.colors(fd) { .Truecolor } else { .Mono } } }
+    Paint { depth: terminal.caps_from_env().color }
+}
+
+/// A text with its codes, or alone where there are no colors.
+pub fn Paint.ink(p: Paint, s: str, tone: Tone, bold: bool = false) -> str {
+    if s.is_empty() || p.depth == .Mono { return s.clone() }
+    let code = if bold { "1" } else { "" }
+    if tone.rgb(false) is .Some(c) {
+        let (r, g, b) = ((c >> 16) & 255, (c >> 8) & 255, c & 255)
+        if p.depth == .Truecolor || p.depth == .C256 {
+            if bold { code.push(";") }
+            code.push(if p.depth == .Truecolor { "38;2;$r;$g;$b" } else { "38;5;${16 + 36 * sixth(r) + 6 * sixth(g) + sixth(b)}" })
+        }
+    }
+    if code.is_empty() { s.clone() } else { "\x1b[${code}m$s\x1b[0m" }
+}
+
+pub fn Paint.line(p: Paint, bits: Vec<Bit>) -> str {
+    let out = ""
+    for b in bits { out.push(p.ink(b.text, b.tone, b.bold)) }
+    out
+}
+
+/// Step of the color cube of 256 colors.
+priv fn sixth(v: u32) -> u32 { if v < 48 { 0 } else if v < 115 { 1 } else { (v - 35) / 40 } }
+
+/// Cells `s` takes on the screen.
+pub fn width(s: str) -> u64 { ui.tokens.str_width_with(s, .Unicode) }
+
+/// Fills with spaces on the right up to `n` cells, or cuts the middle if it does not fit.
+pub fn left(s: str, n: u64) -> str {
+    let t = cut(s, n)
+    let have = width(t)
+    while have < n { t.push(" "); have += 1 }
+    t
+}
+
+pub fn right(s: str, n: u64) -> str {
+    let t = cut(s, n)
+    let pad = ""
+    for _ in width(t)..n { pad.push(" ") }
+    "$pad$t"
+}
+
+/// Cuts in the middle: both ends of a name or a path say something.
+pub fn cut(s: str, n: u64) -> str {
+    if width(s) <= n { return s.clone() }
+    if n < 2 { return if n == 1 { "…" } else { "" } }
+    let chars: Vec<str> = []
+    for c in s.chars() { let one = ""; one.push_char(c); chars.push(one) }
+    let (head, tail) = ("", "")
+    let (i, j): (u64, u64) = (0, chars.len())
+    let used: u64 = 1
+    let front = true
+    while i < j {
+        let next = if front { chars[i].clone() } else { chars[j - 1].clone() }
+        let w = width(next)
+        if used + w > n { break }
+        used += w
+        if front { head.push(next); i += 1 } else { tail = "$next$tail"; j -= 1 }
+        front = !front
+    }
+    "$head…$tail"
+}
+
+/// The mark of Drain in `rows` lines of `cols` characters.
+pub fn mark(cols: u64, rows: u64) -> Vec<str> {
+    let area = drain.mark.coverage(SIDE)
+    let out: Vec<str> = []
+    for y in 0..rows {
+        let line = ""
+        for x in 0..cols {
+            let (sum, n): (u64, u64) = (0, 0)
+            for py in y * SIDE / rows..(y + 1) * SIDE / rows {
+                for px in x * SIDE / cols..(x + 1) * SIDE / cols { sum += area[py * SIDE + px].to_u64(); n += 1 }
+            }
+            let at = if n == 0 { 0 } else { sum * (RAMP.len() - 1) / (n * 255) }
+            line.push(RAMP[at..at + 1])
+        }
+        out.push(line)
+    }
+    out
+}
+
+/// A path from the folder of the user, as terminals write it.
+pub fn short(path: str, home: str) -> str { if !home.is_empty() && drain.os.within(path, home) && !drain.os.same(path, home) { "~${path[home.len()..]}" } else { path.clone() } }
+
+/// A bar of `n` cells, filled in proportion to `part`.
+pub fn bar(part: u64, whole: u64, n: u64) -> (str, str) {
+    let on = if whole == 0 { 0 } else { std.num.min((part.to_f64() / whole.to_f64() * n.to_f64() + 0.5).to_u64(), n) }
+    let (full, rest) = ("", "")
+    for i in 0..n { if i < on { full.push("━") } else { rest.push("─") } }
+    (full, rest)
+}
+
+priv fn fact(mut out: Vec<Vec<Bit>>, name: str, value: str) { out.push([bit(left(name, 12), .Dim), bit(value)]) }
+
+/// The numbers of the last scan, one line each. They go next to the mark.
+pub fn summary(v: drain.engine.View, r: drain.engine.Results, l: drain.lang.Lang, at: i64) -> Vec<Vec<Bit>> {
+    let (folders, models): (u64, u64) = (0, 0)
+    let places: Set<str> = Set.new()
+    for row in r.rows {
+        if !row.e.movable { continue }
+        folders += 1
+        let _ = places.insert("${row.e.home}|${row.e.owner()}|${if row.e.project.is_empty() { row.e.tool.clone() } else { "" }}")
+        if row.e.category() == .Models { models += row.e.allocated }
+    }
+    let (old, count) = drain.engine.old_projects(r, at)
+    let out: Vec<Vec<Bit>> = [
+        [bit("Drain ", .Hot, true), bit(drain.app.VERSION, .Dim)]
+        []
+        [bit(drain.text.size(l, r.cleanable), .Warn, true), bit(" ${l.t("can be cleaned", "se pueden limpiar")}")]
+        [bit("${drain.text.folders(l, folders)} ${l.t("in", "en")} ${drain.text.places(l, places.len())}", .Dim)]
+        []
+    ]
+    if old > 0 { fact(mut out, l.t("Old", "Viejos"), "${drain.text.size(l, old)} ${l.t("in", "en")} ${drain.text.projects(l, count)}, ${l.t("untouched for ${drain.engine.OLD_DAYS}+ days", "sin tocar hace más de ${drain.engine.OLD_DAYS} días")}") }
+    if models > 0 { fact(mut out, l.t("Models", "Modelos"), drain.text.size(l, models)) }
+    if v.held_bytes > 0 { fact(mut out, l.t("Quarantine", "Cuarentena"), "${drain.text.size(l, v.held_bytes)}, ${l.t("still using disk", "todavía ocupan disco")}") }
+    if v.freed > 0 { fact(mut out, l.t("Freed", "Liberado"), drain.text.size(l, v.freed)) }
+    for d in v.drives {
+        let (on, off) = bar(d.total - std.num.min(d.free, d.total), d.total, 16)
+        out.push([bit(left(d.name, 12), .Dim), bit(on, .Hot), bit(off, .Dim), bit(" ${drain.text.size(l, d.free)} ${l.t("free", "libres")}")])
+    }
+    fact(mut out, l.t("Scanned", "Medido"), drain.text.ago(l, at - r.scan.finished))
+    out
+}

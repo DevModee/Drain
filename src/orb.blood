@@ -80,7 +80,7 @@ priv fn stream(files: u64) -> u64 {
 }
 
 /// Warm at the top, violet at the bottom, like the rest of the panel.
-priv fn ink(at: f32) -> u32 {
+pub fn ink(at: f32) -> u32 {
     let stops = [drain.look.AMBER, drain.look.HOT, 0xE0506E, drain.look.LAVENDER]
     let k = std.num.clamp(at, 0.0, 0.999) * 3.0
     let i = k.to_u64()
