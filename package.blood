@@ -1,7 +1,7 @@
 /// Drain: disk cleaning for developers, from the tray.
 Package {
     name: "drain"
-    version: "0.4.0"
+    version: "0.4.1"
     src: "src"
     entry: "drain.main"
     toolchain: "0.0.28"
