@@ -416,7 +416,14 @@ int32_t drain_fs_delete(uint64_t raw) {
     const Handle *h = (const Handle *)(uintptr_t)raw;
     if (!h || h->parent < 0) return 123;
     if (!still_there(h->parent, h->name, h)) return 2;
-    return unlinkat(h->parent, h->name, h->fd >= 0 ? AT_REMOVEDIR : 0) ? last() : 0;
+    int flags = h->fd >= 0 ? AT_REMOVEDIR : 0;
+    if (!unlinkat(h->parent, h->name, flags)) return 0;
+    int e = errno;
+    struct stat up;
+    // Go leaves its modules read-only, and a folder like that does not let go of what it holds.
+    if (e != EACCES || fstat(h->parent, &up) || (up.st_mode & S_IWUSR)) return code_of(e);
+    if (fchmod(h->parent, (up.st_mode & 07777) | S_IRWXU)) return last();
+    return unlinkat(h->parent, h->name, flags) ? last() : 0;
 }
 
 // Takes the lock of a file without waiting. 33 if another process holds it.
