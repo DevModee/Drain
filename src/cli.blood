@@ -1,0 +1,480 @@
+/// Drain in the terminal: a screen for people and commands for scripts.
+/// `drain-cli [COMMAND] [OPTIONS]`
+namespace drain.cli
+
+const OK: u8 = 0
+const FAILED: u8 = 1
+const USAGE: u8 = 2
+/// Nothing was done: somebody has to confirm it with `--yes`.
+const UNCONFIRMED: u8 = 3
+/// Another Drain has the data.
+const BUSY: u8 = 4
+
+pub struct Options {
+    pub command: str = ""
+    /// Projects, paths or IDs the command works on.
+    pub words: Vec<str> = []
+    pub json: bool = false
+    pub yes: bool = false
+    pub all: bool = false
+    pub old: bool = false
+    pub aside: bool = false
+    pub tool: str = ""
+    pub data: str = ""
+    pub home: str = ""
+    pub lang: str = ""
+    pub bad: str = ""
+}
+
+const COMMANDS: [str; 8] = ["scan", "status", "list", "clean", "held", "restore", "free", "help"]
+
+pub fn read(args: Vec<str>) -> Options {
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        let valued = a == "--tool" || a == "--data" || a == "--home" || a == "--lang"
+        if valued && i + 1 >= args.len() { o.bad = "$a needs a value."; break }
+        if a == "--json" { o.json = true }
+        else if a == "--yes" || a == "-y" { o.yes = true }
+        else if a == "--all" { o.all = true }
+        else if a == "--old" { o.old = true }
+        else if a == "--aside" { o.aside = true }
+        else if a == "--help" || a == "-h" { o.command = "help" }
+        else if a == "--version" || a == "-v" { o.command = "version" }
+        else if valued {
+            i += 1
+            let v = args[i].clone()
+            if a == "--tool" { o.tool = v } else if a == "--data" { o.data = v } else if a == "--home" { o.home = v } else { o.lang = v }
+        }
+        else if a.starts_with("-") { o.bad = "There is no option $a."; break }
+        else if o.command.is_empty() { if (for c in COMMANDS { if c == a { break true } } else { false }) { o.command = a } else { o.bad = "There is no command $a."; break } }
+        else { o.words.push(a) }
+        i += 1
+    }
+    if o.bad.is_empty() && !o.lang.is_empty() && o.lang != "en" && o.lang != "es" { o.bad = "--lang takes en or es." }
+    o
+}
+
+priv fn out(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out_no_sigpipe("$line\n") catch { std.sys.IoError { .. } => return } }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
+        let o = read(std.os.args())
+        if !o.bad.is_empty() { std.sys.Stdio.eprintln("${o.bad}\n\n${usage(.English)}"); return USAGE }
+        if o.command == "version" { out("Drain ${drain.app.VERSION}"); return OK }
+        let c = drain.setup.config(o.data, o.home)
+        if !drain.os.is_absolute(c.data) || c.data.starts_with("\\") { std.sys.Stdio.eprintln("--data needs a full path on a local drive."); return USAGE }
+        let screen = o.command.is_empty() && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+        if screen { return drain.cli_screen.open(c, o.lang) }
+        try { run(o, c)? } catch { drain.store.Problem { why, busy } => {
+            std.sys.Stdio.eprintln(tongue(o, .English).say(why))
+            if busy { BUSY } else { FAILED }
+        } }
+    }
+}
+
+/// The language asked for, or the one in the settings.
+priv fn tongue(o: Options, saved: drain.lang.Lang) -> drain.lang.Lang { if o.lang == "es" { .Spanish } else if o.lang == "en" { .English } else { saved } }
+
+pub fn usage(l: drain.lang.Lang) -> str {
+    l.t("""
+Drain finds build output, dependencies and caches, and lets you choose what to clean.
+
+  drain-cli                    open the screen
+  drain-cli scan               look for what can be cleaned
+  drain-cli status             summary of the last scan
+  drain-cli list [WHAT]        what can be cleaned, largest first
+  drain-cli clean WHAT         move it to quarantine. Nothing is deleted
+  drain-cli held               what is in quarantine
+  drain-cli restore WHAT       put it back in its place
+  drain-cli free WHAT          delete it from quarantine for good
+
+WHAT is a project, a folder or an ID, or one of these:
+  --all           everything that can be cleaned. In list, also what is only measured
+  --old           projects nobody touched for 30 days
+  --tool NAME     only one kind, such as Rust or Node
+
+  --json          print JSON, always in English
+  --yes           do not ask. Without it, clean and free do nothing when nobody can answer
+  --aside         restore next to the folder that took its place
+  --lang en|es    language
+  --data FOLDER   use another data folder
+  --home FOLDER   look at another profile
+
+Exit codes: 0 done, 1 failed, 2 bad command, 3 needs --yes, 4 another Drain is working.
+""", """
+Drain busca compilaciones, dependencias y cachés, y te deja elegir qué limpiar.
+
+  drain-cli                    abre la pantalla
+  drain-cli scan               busca qué se puede limpiar
+  drain-cli status             resumen de la última búsqueda
+  drain-cli list [QUÉ]         lo que se puede limpiar, de mayor a menor
+  drain-cli clean QUÉ          lo mueve a la cuarentena. No borra nada
+  drain-cli held               lo que hay en la cuarentena
+  drain-cli restore QUÉ        lo devuelve a su lugar
+  drain-cli free QUÉ           lo borra de la cuarentena para siempre
+
+QUÉ es un proyecto, una carpeta o un ID, o una de estas opciones:
+  --all           todo lo que se puede limpiar. En list, también lo que solo se mide
+  --old           proyectos que nadie tocó en 30 días
+  --tool NOMBRE   un solo tipo, como Rust o Node
+
+  --json          imprime JSON, siempre en inglés
+  --yes           no pregunta. Sin esto, clean y free no hacen nada si nadie puede responder
+  --aside         restaura al lado de la carpeta que ocupó su lugar
+  --lang en|es    idioma
+  --data CARPETA  usa otra carpeta de datos
+  --home CARPETA  mira otro perfil
+
+Códigos de salida: 0 listo, 1 falló, 2 comando mal escrito, 3 falta --yes, 4 hay otro Drain trabajando.
+""")
+}
+
+priv fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+priv fn run(o: Options, c: drain.engine.Config) -> u8 needs { drain.os.Files, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { drain.store.Problem } {
+    let p = drain.term.paint(1)
+    if o.command.is_empty() || o.command == "help" { out(std.text.trim(usage(tongue(o, .English)))); return OK }
+    if o.command == "scan" { return scan(o, c, p)? }
+    // Reading works also while another Drain is busy.
+    if o.command == "status" || o.command == "list" || o.command == "held" {
+        let g = drain.engine.peek(c)?
+        let v = if g is .Some(x) { x.view() } else { drain.engine.View {} }
+        let l = tongue(o, v.settings.lang)
+        if o.command == "held" { held(o, v, l, p, c.home); return OK }
+        let .Some(r) = v.results else { std.sys.Stdio.eprintln(l.t("There is no scan yet. Run: drain-cli scan", "Todavía no hay ninguna búsqueda. Corré: drain-cli scan")); return FAILED }
+        if o.command == "status" { status(o, v, r, l, p) } else { list(o, v, r, l, p, c.home) }
+        return OK
+    }
+    let g = drain.engine.open(c)?
+    let turn = g.enter()?
+    defer drain.os.close(turn)
+    let l = tongue(o, g.store.state.settings.lang)
+    if o.command == "clean" { clean(o, mut g, l, p)? } else if o.command == "restore" { restore(o, mut g, l, p)? } else { free(o, mut g, l, p)? }
+}
+
+// What a script reads. Names and units do not change between versions of Drain.
+
+@derive(std.Json)
+struct Summary {
+    version: str
+    /// Milliseconds since 1970, like every date here.
+    scanned_at: i64
+    /// Some folders could not be read.
+    partial: bool
+    cleanable_bytes: u64
+    old_projects_bytes: u64
+    old_projects: u64
+    quarantine_bytes: u64
+    freed_bytes: u64
+    drives: Vec<Disk>
+    items: Vec<Thing>
+}
+
+@derive(std.Json)
+struct Disk { name: str, free_bytes: u64, total_bytes: u64 }
+
+@derive(std.Json)
+struct Thing {
+    id: str
+    project: str
+    tool: str
+    what: str
+    category: str
+    path: str
+    bytes: u64
+    last_used_at: i64
+    cleanable: bool
+    /// Why it cannot be cleaned, or was not. Empty if all is well.
+    note: str
+}
+
+@derive(std.Json)
+struct Outcome {
+    /// `planned` when it still needs `--yes`, `done` if it was done.
+    state: str
+    bytes: u64
+    items: Vec<Thing>
+    skipped: Vec<Thing>
+}
+
+priv fn group(c: drain.rules.Category) -> str { match c { .Builds => "builds", .Agents => "agents", .Deps => "dependencies", .Models => "models" } }
+
+priv fn thing(row: drain.engine.Row) -> Thing {
+    let e = row.e
+    Thing {
+        id: row.id.clone(), project: e.owner(), tool: e.tool.clone(), what: e.kind.facts().title.to_owned(), category: group(e.category()), path: e.path.clone()
+        bytes: e.allocated, last_used_at: e.used(), cleanable: e.movable, note: if e.movable { "" } else if e.blocked.is_empty() { "Drain only measures it" } else { e.blocked.clone() }
+    }
+}
+
+priv fn summary(v: drain.engine.View, r: drain.engine.Results, rows: Vec<drain.engine.Row>, at: i64) -> Summary {
+    let (old, count) = drain.engine.old_projects(r, at)
+    let drives: Vec<Disk> = []
+    for d in v.drives { drives.push(Disk { name: d.name.clone(), free_bytes: d.free, total_bytes: d.total }) }
+    let items: Vec<Thing> = []
+    for row in rows { items.push(thing(row)) }
+    Summary { version: drain.app.VERSION, scanned_at: r.scan.finished, partial: r.scan.status == .Partial, cleanable_bytes: r.cleanable, old_projects_bytes: old, old_projects: count, quarantine_bytes: v.held_bytes, freed_bytes: v.freed, drives, items }
+}
+
+priv fn by_size(mut rows: Vec<drain.engine.Row>) { rows.sort_by { a, b => if a.e.allocated == b.e.allocated { std.text.cmp(a.e.path, b.e.path) } else { b.e.allocated.cmp(a.e.allocated) } } }
+
+/// Whether a word names this folder: its ID, its project or a folder that holds it.
+priv fn named(word: str, id: str, project: str, owner: str, path: str) -> bool {
+    if word == id || std.text.lower(word) == std.text.lower(project) || std.text.lower(word) == std.text.lower(owner) { return true }
+    let full = drain.os.native(word)
+    drain.os.is_absolute(full) && drain.os.within(path, full)
+}
+
+/// Rows the options ask for, largest first. Without words, all of them.
+pub fn choose(o: Options, r: drain.engine.Results, at: i64) -> Vec<drain.engine.Row> {
+    let last: Map<str, i64> = Map.new()
+    for row in r.rows { last.insert(row.e.home.clone(), std.num.max(last.lookup(row.e.home) ?? 0, row.e.used())) }
+    let rows: Vec<drain.engine.Row> = []
+    for row in r.rows {
+        let e = row.e
+        if !o.tool.is_empty() && std.text.lower(e.tool) != std.text.lower(o.tool) { continue }
+        if o.old && (e.home.is_empty() || at - (last.lookup(e.home) ?? at) <= drain.engine.OLD_DAYS * 86_400_000) { continue }
+        let wanted = o.words.is_empty() || (for w in o.words { if named(w, row.id, e.project, e.owner(), e.path) { break true } } else { false })
+        if wanted { rows.push(row.clone()) }
+    }
+    by_size(mut rows)
+    rows
+}
+
+// Reading
+
+priv fn status(o: Options, v: drain.engine.View, r: drain.engine.Results, l: drain.lang.Lang, p: drain.term.Paint) needs { std.sys.Stdio, std.sys.Clock } {
+    if o.json { out(std.json.encode_pretty(summary(v, r, [], now()))); return }
+    for line in portrait(v, r, l, p, now()) { out(line) }
+}
+
+/// The mark on the left and the numbers on the right.
+pub fn portrait(v: drain.engine.View, r: drain.engine.Results, l: drain.lang.Lang, p: drain.term.Paint, at: i64) -> Vec<str> {
+    let side = drain.term.summary(v, r, l, at)
+    let art = drain.term.mark(28, 14)
+    let lines: Vec<str> = []
+    for i in 0..std.num.max(art.len(), side.len() + 1) {
+        let pic = if i < art.len() { p.ink(art[i], .Art(i.to_f32() / art.len().to_f32())) } else { drain.term.left("", 28) }
+        lines.push(" $pic  ${if i > 0 && i <= side.len() { p.line(side[i - 1]) } else { "" }}")
+    }
+    lines
+}
+
+priv fn list(o: Options, v: drain.engine.View, r: drain.engine.Results, l: drain.lang.Lang, p: drain.term.Paint, home: str) needs { std.sys.Stdio, std.sys.Clock } {
+    let rows = choose(o, r, now())
+    if !o.all { rows.retain({ x => x.e.movable }) }
+    if o.json { out(std.json.encode_pretty(summary(v, r, rows, now()))); return }
+    if rows.is_empty() { out(l.t("Nothing matches.", "No hay nada que coincida.")); return }
+    let total: u64 = 0
+    for row in rows { total += row.e.allocated; out(line(row, l, p, now(), home)) }
+    out("\n${p.ink(drain.text.size(l, total), .Plain, true)} ${l.t("in", "en")} ${drain.text.folders(l, rows.len())}")
+}
+
+priv fn line(row: drain.engine.Row, l: drain.lang.Lang, p: drain.term.Paint, at: i64, home: str) -> str {
+    let e = row.e
+    let name = if e.project.is_empty() { l.say(e.tool) } else { e.owner() }
+    let size = drain.term.right(drain.text.size(l, e.allocated), 9)
+    "${if e.movable { p.ink(size, .Warn) } else { p.ink(size, .Dim) }}  ${drain.term.left(name, 24)} ${drain.term.left(l.say(e.kind.facts().title.to_owned()), 26)} ${p.ink(drain.term.left(drain.text.ago(l, at - e.used()), 15), .Dim)} ${p.ink(drain.term.short(e.path, home), .Dim)}"
+}
+
+priv fn held(o: Options, v: drain.engine.View, l: drain.lang.Lang, p: drain.term.Paint, home: str) needs { std.sys.Stdio } {
+    if o.json {
+        let items: Vec<Thing> = []
+        for h in v.held { items.push(kept(h)) }
+        out(std.json.encode_pretty(Outcome { state: "quarantine", bytes: v.held_bytes, items, skipped: [] }))
+        return
+    }
+    if v.held.is_empty() { out(l.t("The quarantine is empty.", "La cuarentena está vacía.")); return }
+    for h in v.held { out("${p.ink(h.id[0..8].clone(), .Dim)} ${p.ink(drain.term.right(drain.text.size(l, h.print.allocated), 9), .Warn)}  ${drain.term.left(if h.project.is_empty() { h.tool.clone() } else { h.project.clone() }, 24)} ${p.ink(drain.term.short(h.original, home), .Dim)}") }
+    out("\n${p.ink(drain.text.size(l, v.held_bytes), .Plain, true)} ${l.t("still using disk. Put it back with restore, or delete it for good with free.", "todavía ocupan disco. Devolvelo con restore o borralo para siempre con free.")}")
+}
+
+priv fn kept(h: drain.store.Held) -> Thing {
+    Thing { id: h.id.clone(), project: h.project.clone(), tool: h.tool.clone(), what: h.kind.facts().title.to_owned(), category: group(h.kind.facts().category), path: h.original.clone(), bytes: h.print.allocated, last_used_at: h.created, cleanable: h.state is .Quarantined | .Purging, note: h.note.clone() }
+}
+
+// Scan
+
+priv fn scan(o: Options, c: drain.engine.Config, p: drain.term.Paint) -> u8 needs { drain.os.Files, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { drain.store.Problem } {
+    let g = drain.engine.open(c)?
+    let turn = g.enter()?
+    defer drain.os.close(turn)
+    let l = tongue(o, g.store.state.settings.lang)
+    let live = drain.term.paint(2).depth != .Mono
+    let (last, n): (u64, u64) = (0, 0)
+    let cancel = std.sync.Atomic.new(0u32)
+    let _ = g.scan(cancel, now(), { at =>
+        let t = std.sys.Clock.now()
+        if live && t - last > 80_000_000 {
+            last = t
+            n += 1
+            tell("\r\x1b[2K${tui.kit.spinner_glyph(n)} ${doing(at, l)}")
+        }
+    })?
+    if live { tell("\r\x1b[2K") }
+    let v = g.view()
+    let .Some(r) = v.results else { return FAILED }
+    if o.json {
+        let rows = choose(o, r, now())
+        if !o.all { rows.retain({ x => x.e.movable }) }
+        out(std.json.encode_pretty(summary(v, r, rows, now())))
+        return OK
+    }
+    for line in portrait(v, r, l, p, now()) { out(line) }
+    out("\n ${l.t("See it with drain-cli list, or choose what to clean with drain-cli.", "Miralo con drain-cli list, o elegí qué limpiar con drain-cli.")}")
+    OK
+}
+
+priv fn tell(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_err_bytes_no_sigpipe(text) catch { std.sys.IoError { .. } => return } }
+
+pub fn doing(at: drain.scan.Progress, l: drain.lang.Lang) -> str {
+    if at.finding { l.t("Looking for your projects", "Buscando tus proyectos") }
+    else if at.checking { l.t("Checking what can be cleaned", "Comprobando qué se puede limpiar") }
+    else { "${drain.text.size(l, at.bytes)} ${l.t("in", "en")} ${drain.text.count(l, at.files)} ${l.t("files", "archivos")}" }
+}
+
+// What changes something
+
+/// Waits for an answer. Only a clear yes counts.
+priv fn sure(question: str) -> bool needs { std.sys.Stdio } {
+    tell("$question [y/N] ")
+    let b = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in(mut b) catch { std.sys.IoError { .. } => return false }
+    let a = std.text.lower(std.text.trim(std.text.from_utf8_lossy(b.view_of())))
+    a == "y" || a == "yes" || a == "s" || a == "si" || a == "sí"
+}
+
+/// Shows the plan and asks. `.None` when it can go on.
+priv fn confirm(o: Options, plan: drain.engine.Plan, l: drain.lang.Lang, p: drain.term.Paint, home: str) -> Option<u8> needs { std.sys.Stdio } {
+    if o.yes && plan.count > 0 { return .None }
+    if o.json { out(std.json.encode_pretty(outcome("planned", plan.items, plan.bytes))) } else { items(plan.items, l, p, home) }
+    if plan.count == 0 { if !o.json { std.sys.Stdio.eprintln(l.t("Nothing to do.", "No hay nada para hacer.")) }; return .Some(FAILED) }
+    let n = drain.text.folders(l, plan.count)
+    let size = drain.text.size(l, plan.bytes)
+    let ask = if plan.kind == .Move { l.t("Move $n to quarantine, $size?", "¿Mover $n a la cuarentena, $size?") } else { l.t("Delete $n for good, $size? This cannot be undone.", "¿Borrar $n para siempre, $size? No se puede deshacer.") }
+    if !o.json && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) { if sure(ask) { return .None } else { return .Some(UNCONFIRMED) } }
+    std.sys.Stdio.eprintln(l.t("Nothing was done. Add --yes to go on.", "No se hizo nada. Agregá --yes para seguir."))
+    .Some(UNCONFIRMED)
+}
+
+priv fn outcome(state: str, all: Vec<drain.engine.Item>, bytes: u64) -> Outcome {
+    let o = Outcome { state: state.clone(), bytes, items: [], skipped: [] }
+    for i in all {
+        let t = Thing { id: i.id.clone(), project: i.project.clone(), tool: i.tool.clone(), what: i.kind.facts().title.to_owned(), category: group(i.kind.facts().category), path: i.path.clone(), bytes: i.bytes, last_used_at: 0, cleanable: i.blocked.is_empty(), note: i.blocked.clone() }
+        if i.blocked.is_empty() { o.items.push(t) } else { o.skipped.push(t) }
+    }
+    o
+}
+
+priv fn items(all: Vec<drain.engine.Item>, l: drain.lang.Lang, p: drain.term.Paint, home: str) needs { std.sys.Stdio } {
+    for i in all {
+        let name = if i.project.is_empty() { l.say(i.tool) } else { i.project.clone() }
+        out("${p.ink(drain.term.right(drain.text.size(l, i.bytes), 9), if i.blocked.is_empty() { .Warn } else { .Dim })}  ${drain.term.left(name, 24)} ${p.ink(drain.term.short(i.path, home), .Dim)}")
+        if !i.blocked.is_empty() { out("           ${l.t("Skipped: ${i.blocked}.", "Se omite: ${l.say(i.blocked)}.")}") }
+    }
+}
+
+priv fn finish(o: Options, r: drain.engine.Report, l: drain.lang.Lang, p: drain.term.Paint, home: str) -> u8 needs { std.sys.Stdio } {
+    let all: Vec<drain.engine.Item> = []
+    for i in r.done { all.push(i.clone()) }
+    for i in r.skipped { all.push(i.clone()) }
+    if o.json { out(std.json.encode_pretty(outcome("done", all, r.bytes))) }
+    else {
+        items(r.skipped, l, p, home)
+        let size = p.ink(drain.text.size(l, r.bytes), .Good, true)
+        if r.done.is_empty() { out(l.t("Nothing changed.", "No se cambió nada.")) }
+        else if r.kind == .Purge { out(l.t("Done. $size freed.", "Listo. Se liberaron $size.")) }
+        else { out(l.t("$size in quarantine, still using disk.\nDelete it for good with drain-cli free, or put it back with drain-cli restore.", "$size en cuarentena, todavía ocupan disco.\nBorralo para siempre con drain-cli free, o devolvelo con drain-cli restore.")) }
+    }
+    if r.skipped.is_empty() { OK } else { FAILED }
+}
+
+/// Changing something takes saying what.
+priv fn vague(o: Options, l: drain.lang.Lang) -> bool needs { std.sys.Stdio } {
+    if !o.words.is_empty() || !o.tool.is_empty() || o.all || (o.old && o.command == "clean") { return false }
+    std.sys.Stdio.eprintln(l.t("Say what: a project, a folder, an ID, --tool or --all. clean also takes --old.", "Decí qué: un proyecto, una carpeta, un ID, --tool o --all. clean también acepta --old."))
+    true
+}
+
+priv fn clean(o: Options, mut g: drain.engine.Engine, l: drain.lang.Lang, p: drain.term.Paint) -> u8 needs { drain.os.Files, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { drain.store.Problem } {
+    if vague(o, l) { return USAGE }
+    let .Some(r) = g.view().results else { fail drain.store.Problem { why: l.t("There is no scan yet. Run: drain-cli scan", "Todavía no hay ninguna búsqueda. Corré: drain-cli scan") } }
+    let rows = choose(o, r, now())
+    // Like in the panel, models go only when somebody names them.
+    let models = !o.words.is_empty() || !o.tool.is_empty()
+    rows.retain({ x => x.e.movable && (models || x.e.category() != .Models) })
+    if rows.is_empty() { fail drain.store.Problem { why: l.t("Nothing that can be cleaned matches.", "No hay nada para limpiar que coincida.") } }
+    let ids: Vec<str> = []
+    for x in rows { ids.push(x.id.clone()) }
+    let plan = g.plan_move(ids, now())?
+    if confirm(o, plan, l, p, g.config.home) is .Some(code) { return code }
+    let report = g.run_move(plan.id, now(), std.sync.Atomic.new(0u32), { at => step(at, plan.bytes, .Move, l) })?
+    end()
+    finish(o, report, l, p, g.config.home)
+}
+
+priv fn step(at: drain.engine.Step, whole: u64, kind: drain.engine.PlanKind, l: drain.lang.Lang) needs { std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(2) { return }
+    let (on, off) = drain.term.bar(at.passed, whole, 24)
+    tell("\r$on$off ${if kind == .Move { l.t("Moving", "Moviendo") } else { l.t("Deleting", "Borrando") }} ${at.done}/${at.total} ")
+}
+
+priv fn end() needs { std.sys.Stdio } { if std.sys.Stdio.is_tty(2) { tell("\r${drain.term.left("", 60)}\r") } }
+
+/// IDs of the quarantine the words name. The start of an ID is enough if no other begins like it.
+pub fn stored(o: Options, all: Vec<drain.store.Held>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for h in all {
+        if !(h.state is .Quarantined | .Purging) || (!o.tool.is_empty() && std.text.lower(h.tool) != std.text.lower(o.tool)) { continue }
+        let wanted = o.words.is_empty() || (for w in o.words { if named(w, h.id, h.project, h.project, h.original) || (w.len() >= 6 && h.id.starts_with(w)) { break true } } else { false })
+        if wanted { ids.push(h.id.clone()) }
+    }
+    ids
+}
+
+priv fn restore(o: Options, mut g: drain.engine.Engine, l: drain.lang.Lang, p: drain.term.Paint) -> u8 needs { drain.os.Files, std.sys.Fs, std.sys.Stdio } fails { drain.store.Problem } {
+    if vague(o, l) { return USAGE }
+    let ids = stored(o, g.view().held)
+    if ids.is_empty() { fail drain.store.Problem { why: l.t("Nothing in quarantine matches.", "No hay nada en la cuarentena que coincida.") } }
+    let done = Outcome { state: "done", bytes: 0, items: [], skipped: [] }
+    for id in ids {
+        let .Some(h) = g.store.find_held(id) else { continue }
+        let t = kept(h)
+        try {
+            match g.restore(id, o.aside)? {
+                .Done { path, note } => {
+                    if !o.json { out("${p.ink(l.t("Restored", "Restaurado"), .Good)} $path${if note.is_empty() { "" } else { ". ${l.say(note)}" }}") }
+                    t.path = path
+                    t.note = note
+                    done.bytes += t.bytes
+                    done.items.push(t)
+                }
+                .Conflict { .. } => {
+                    t.note = "There is a new folder in that place. Neither one was touched."
+                    if !o.json { out("${l.say(t.note)} ${l.t("Use --aside to restore it next to it", "Usá --aside para restaurarla al lado")}: ${t.path}") }
+                    done.skipped.push(t)
+                }
+            }
+        } catch { drain.store.Problem { why, .. } => {
+            t.note = why.clone()
+            if !o.json { out("${l.say(why)} ${t.path}") }
+            done.skipped.push(t)
+        } }
+    }
+    let code = if done.skipped.is_empty() { OK } else { FAILED }
+    if o.json { out(std.json.encode_pretty(done)) }
+    code
+}
+
+priv fn free(o: Options, mut g: drain.engine.Engine, l: drain.lang.Lang, p: drain.term.Paint) -> u8 needs { drain.os.Files, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { drain.store.Problem } {
+    if vague(o, l) { return USAGE }
+    let ids = stored(o, g.view().held)
+    if ids.is_empty() { fail drain.store.Problem { why: l.t("Nothing in quarantine matches.", "No hay nada en la cuarentena que coincida.") } }
+    let plan = g.plan_purge(ids, now())?
+    if confirm(o, plan, l, p, g.config.home) is .Some(code) { return code }
+    let report = g.run_purge(plan.id, now(), std.sync.Atomic.new(0u32), std.sync.Atomic.new(0u64), { at => step(at, plan.bytes, .Purge, l) })?
+    end()
+    finish(o, report, l, p, g.config.home)
+}

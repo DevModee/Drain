@@ -1,0 +1,747 @@
+/// The screen of the terminal. It keeps the same state as the panel and asks the same engine thread:
+/// only the drawing and the keys are its own.
+namespace drain.cli_screen
+
+/// Time between two frames while something turns.
+const FRAME_NS: u64 = 90_000_000
+
+pub enum Msg {
+    News(drain.work.Event)
+    Tick
+    /// Somebody clicked a line of the list.
+    Line(u64)
+}
+
+/// What a folder is being written for.
+@derive(Copy, Eq)
+pub enum Want { Root(drain.rules.RootKind), Hide }
+
+/// A line of the list: a project, or one of its parts.
+@derive(Copy, Eq)
+pub struct Spot { pub bunch: u64, pub part: Option<u64> }
+
+pub struct Live {
+    pub s: drain.app.State
+    pub home: str = ""
+    /// Language asked for with `--lang`. It does not change the settings.
+    pub lang: Option<drain.lang.Lang> = .None
+    /// Line with the cursor, and first line in sight.
+    pub at: u64 = 0
+    pub top: u64 = 0
+    pub help: bool = false
+    /// Close as soon as the folder in progress is done.
+    pub ending: bool = false
+    pub want: Option<Want> = .None
+    pub text: str = ""
+    pub note: str = ""
+}
+
+pub layer Quiet: drain.work.Bell {
+    fn ring() {}
+    fn rest() {}
+}
+
+priv fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+pub fn open(c: drain.engine.Config, lang: str) -> u8 needs { drain.os.Files, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
+    let l = Live { s: drain.app.State { now: now() }, home: c.home.clone(), lang: if lang == "es" { .Some(.Spanish) } else if lang == "en" { .Some(.English) } else { .None } }
+    let caps = terminal.caps_from_env()
+    if std.os.target() is .Windows && (std.sys.Env.var("NO_COLOR") ?? "").is_empty() && drain.os.colors(1) { caps.color = .Truecolor }
+    let set = tui.RunConfig { title: "Drain" }
+    let rt = tui.Runtime.new<Msg>(80, 24, .Dark, caps, set)
+    let bell = terminal.WakeChannel.open()
+    let waker = bell.waker()
+    let inbox = std.sync.Channel.unbounded<Msg>()
+    let jobs = std.sync.Channel.unbounded<drain.work.Job>()
+    let events = std.sync.Channel.unbounded<drain.work.Event>()
+    let cancel = std.sync.Atomic.new(0u32)
+    let tally = std.sync.Atomic.new(0u64)
+    let status = 0i32
+    scope {
+        let worker = fork { provide { Quiet } { drain.work.run(c, jobs, events, cancel, tally) }; events.close() }
+        let carrier = fork { carry(events, inbox, waker) }
+        status = tui.run(mut rt, mut l, set, bell, inbox
+            { mut l, mut v => draw(mut l, mut v) }
+            { mut l, move m => l.take(move m, jobs, cancel, tally, now()) }
+            { mut l, ev, rx => l.hear(ev, rx, jobs, cancel) }
+        )
+        cancel.store(1, .Relaxed)
+        jobs.close()
+        worker.join_ok()
+        carrier.join_ok()
+    }
+    inbox.release()
+    jobs.release()
+    events.release()
+    terminal.WakeChannel.close(move bell)
+    if status == 0 { 0 } else { std.sys.Stdio.eprintln("The terminal could not be opened. The commands work anyway: drain-cli --help"); 1 }
+}
+
+/// Takes the news of the engine to the screen, and marks the time while something turns.
+priv fn carry(events: std.sync.Channel<drain.work.Event>, inbox: std.sync.Channel<Msg>, waker: terminal.Waker) needs { terminal.TermWakeSys } {
+    let turning = true
+    while true {
+        let got = events.recv_timeout(if turning { FRAME_NS } else { 3_600_000_000_000 })
+        match got {
+            .Ok(e) => {
+                if e is .Started | .Step { .. } { turning = true }
+                if e is .Scanned { .. } | .Finished { .. } | .Refused { .. } | .Broken { .. } | .View { .. } { turning = false }
+                let _ = inbox.send(.News(e.clone()))
+            }
+            .Err(.Timeout) => { let _ = inbox.send(.Tick) }
+            .Err(.Closed) => return
+        }
+        let _ = waker.wake()
+    }
+}
+
+// What happens
+
+/// Takes care of what the state left pending.
+pub fn Live.work(mut l: Live, jobs: std.sync.Channel<drain.work.Job>, cancel: std.sync.Atomic<u32>) {
+    for t in std.mem.take(mut l.s.todo) {
+        match t {
+            .Ask(job) => {
+                if job is .Scan | .Run { .. } { cancel.store(0, .Relaxed) }
+                let _ = jobs.send(job.clone())
+            }
+            .StopScan => cancel.store(1, .Relaxed)
+            .PickRoot(kind) => { l.want = .Some(.Root(kind)); l.text = "" }
+            .PickExclusion => { l.want = .Some(.Hide); l.text = "" }
+            .OpenRepo | .Autostart(_) => {}
+        }
+    }
+}
+
+pub fn Live.take(mut l: Live, move m: Msg, jobs: std.sync.Channel<drain.work.Job>, cancel: std.sync.Atomic<u32>, tally: std.sync.Atomic<u64>, at: i64) -> tui.Action {
+    l.s.now = at
+    match move m {
+        .Tick => {
+            if !l.s.working() && !l.s.loading { return .None }
+            l.s.phase += FRAME_NS / 1_000_000
+            if l.s.busy == .Purging { l.s.freeing = tally.load(.Relaxed) }
+        }
+        .News(e) => {
+            if e is .Notice { text } { l.note = text.clone() }
+            let _ = l.s.take(move e)
+            if l.lang is .Some(x) { l.s.view.settings.lang = x }
+        }
+        .Line(i) => if l.at == i { l.toggle() } else { l.at = i }
+    }
+    l.settle()
+    l.work(jobs, cancel)
+    if l.ending && !l.s.running() { .Quit } else { .Redraw }
+}
+
+/// Lines of the list, with the parts of the open project below it.
+pub fn Live.spots(l: Live) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    for i in 0..l.s.bunches.len() {
+        out.push(Spot { bunch: i, part: .None })
+        if l.s.expanded == l.s.bunches[i].key { for r in l.s.bunches[i].rows { out.push(Spot { bunch: i, part: .Some(r) }) } }
+    }
+    out
+}
+
+/// How many lines the cursor can visit on this screen.
+priv fn Live.lines(l: Live) -> u64 {
+    match l.s.screen {
+        .Home => l.spots().len()
+        .Held => l.s.view.held.len()
+        .Settings => l.choices().len()
+        .Review => if l.s.plan is .Some(p) { p.items.len() } else { 0 }
+        .Report => if l.s.report is .Some(r) { r.done.len() + r.skipped.len() } else { 0 }
+        .About => 0
+    }
+}
+
+priv fn Live.settle(mut l: Live) { let n = l.lines(); if l.at >= n { l.at = if n == 0 { 0 } else { n - 1 } } }
+
+priv fn Live.move_by(mut l: Live, by: i64) { l.at = std.num.max(l.at.to_i64() + by, 0).to_u64(); l.settle() }
+
+priv fn Live.tell(mut l: Live, move m: drain.app.Msg) {
+    let (screen, tab, tool, drive) = (l.s.screen, l.s.tab, l.s.tool.clone(), l.s.drive.clone())
+    drain.app.update(mut l.s, move m)
+    if l.s.screen != screen || l.s.tab != tab || l.s.tool != tool || l.s.drive != drive { l.at = 0; l.top = 0 }
+}
+
+/// Selects or clears the line with the cursor.
+priv fn Live.toggle(mut l: Live) {
+    if l.s.screen == .Held {
+        if l.at < l.s.view.held.len() { l.tell(.PickHeld(l.s.view.held[l.at].id.clone())) }
+        return
+    }
+    if l.s.screen != .Home { return }
+    let spots = l.spots()
+    if l.at >= spots.len() { return }
+    let b = l.s.bunches[spots[l.at].bunch].key.clone()
+    if spots[l.at].part is .Some(r) { if l.row(r) is .Some(row) && row.e.movable { l.tell(.Pick(row.id.clone())) } } else { l.tell(.PickBunch(b)) }
+}
+
+priv fn Live.row(l: Live, i: u64) -> Option<drain.engine.Row> { if l.s.view.results is .Some(r) && i < r.rows.len() { .Some(r.rows[i].clone()) } else { .None } }
+
+/// Opens or closes the project with the cursor, which stays on it.
+priv fn Live.expand(mut l: Live, on: bool) {
+    let spots = l.spots()
+    if l.at >= spots.len() { return }
+    let spot = spots[l.at]
+    let key = l.s.bunches[spot.bunch].key.clone()
+    if (l.s.expanded == key) == on { return }
+    l.tell(.Expand(key))
+    let after = l.spots()
+    for i in 0..after.len() { if after[i].bunch == spot.bunch && after[i].part is .None { l.at = i } }
+}
+
+/// What each line of the settings does.
+@derive(Copy)
+pub enum Choice { Language, Old, AddFolder, Root(u64), Hide, Hidden(u64) }
+
+pub fn Live.choices(l: Live) -> Vec<Choice> {
+    let out: Vec<Choice> = [.Language, .Old, .AddFolder]
+    for r in l.s.view.roots { out.push(.Root(r.id)) }
+    out.push(.Hide)
+    for x in l.s.view.exclusions { out.push(.Hidden(x.id)) }
+    out
+}
+
+priv fn Live.choose(mut l: Live, drop: bool) {
+    let all = l.choices()
+    if l.at >= all.len() { return }
+    match all[l.at] {
+        .Language => if !drop { l.lang = .None; l.tell(.Language(if l.s.lang() == .English { .Spanish } else { .English })) }
+        .Old => if !drop { l.tell(.OldNotice) }
+        .AddFolder => if !drop { l.tell(.AddRoot(.Folder)) }
+        .Hide => if !drop { l.tell(.AddExclusion) }
+        .Root(id) => if drop { l.tell(.RemoveRoot(id)) }
+        .Hidden(id) => if drop { l.tell(.RemoveExclusion(id)) }
+    }
+}
+
+/// The next of a list, and nothing after the last one.
+priv fn next(list: Vec<str>, now: str) -> str {
+    if now.is_empty() { return if list.is_empty() { "" } else { list[0].clone() } }
+    for i in 0..list.len() { if list[i] == now { return if i + 1 < list.len() { list[i + 1].clone() } else { "" } } }
+    ""
+}
+
+pub fn Live.hear(mut l: Live, ev: terminal.Event, rx: [u8], jobs: std.sync.Channel<drain.work.Job>, cancel: std.sync.Atomic<u32>) -> tui.Action {
+    let act: tui.Action = match ev {
+        .Key { code, mods, kind, key: _, us_key: _ } => if kind == terminal.KEY_RELEASE { .None } else { l.press(code, mods, jobs) }
+        .Mouse { kind, .. } => if kind == terminal.MOUSE_SCROLL_DOWN { l.move_by(3); .Redraw } else if kind == terminal.MOUSE_SCROLL_UP { l.move_by(-3); .Redraw } else { .None }
+        .Paste { span } => {
+            if l.want is .None { .None } else {
+                let (from, to) = (span.off.to_u64(), span.off.to_u64() + span.len.to_u64())
+                for c in std.text.from_utf8_lossy(rx[from..to]).chars() { if c >= 32 { l.text.push_char(c) } }
+                .Redraw
+            }
+        }
+        _ => .None
+    }
+    l.settle()
+    l.work(jobs, cancel)
+    act
+}
+
+/// Answers a key. Nothing is deleted with a single one.
+priv fn Live.press(mut l: Live, code: u32, mods: u8, jobs: std.sync.Channel<drain.work.Job>) -> tui.Action {
+    let ctrl = (mods & terminal.MOD_CTRL) != 0
+    if ctrl && code == 'c' { return l.leave() }
+    if ctrl || (mods & terminal.MOD_ALT) != 0 { return .None }
+    if l.want is .Some(want) { return l.write(code, want, jobs) }
+    if l.help { l.help = false; return .Redraw }
+    l.note = ""
+    if !l.s.error.is_empty() && code == terminal.KEY_ESCAPE { l.tell(.DismissError); return .Redraw }
+    if code == 'q' { return l.leave() }
+    if l.s.working() {
+        if code == terminal.KEY_ESCAPE { l.tell(if l.s.running() { .StopRun } else { .StopScan }) }
+        // While it only measures, the previous list still works.
+        if l.s.busy != .No || l.s.view.results is .None { return .Redraw }
+    }
+    if code == '?' || code == terminal.KEY_F1 { l.help = true }
+    else if code == terminal.KEY_DOWN || code == 'j' { l.move_by(1) }
+    else if code == terminal.KEY_UP || code == 'k' { l.move_by(-1) }
+    else if code == terminal.KEY_PAGE_DOWN { l.move_by(10) }
+    else if code == terminal.KEY_PAGE_UP { l.move_by(-10) }
+    else if code == terminal.KEY_HOME || code == 'g' { l.at = 0 }
+    else if code == terminal.KEY_END || code == 'G' { l.move_by(1_000_000) }
+    else {
+        match l.s.screen {
+            .Home => l.at_home(code)
+            .Review => l.at_review(code)
+            .Report => if code == 'f' { l.tell(.FreeNow) } else if code == 'h' { l.tell(.Go(.Held)) } else if code == terminal.KEY_ENTER || code == terminal.KEY_ESCAPE { l.tell(.Go(.Home)) }
+            .Held => l.at_held(code)
+            .Settings => if code == terminal.KEY_ENTER || code == ' ' { l.choose(false) } else if code == 'x' || code == terminal.KEY_DELETE { l.choose(true) } else if code == terminal.KEY_ESCAPE { l.tell(.Back) }
+            .About => l.tell(.Back)
+        }
+    }
+    .Redraw
+}
+
+/// A move or a deletion finishes the folder it has in hand before closing.
+priv fn Live.leave(mut l: Live) -> tui.Action {
+    if !l.s.running() { return .Quit }
+    l.ending = true
+    l.tell(.StopRun)
+    .Redraw
+}
+
+priv fn Live.at_home(mut l: Live, code: u32) {
+    if code == ' ' { l.toggle() }
+    else if code == terminal.KEY_ENTER {
+        let spots = l.spots()
+        if l.at < spots.len() { let open = l.s.expanded == l.s.bunches[spots[l.at].bunch].key; l.expand(!open) }
+    }
+    else if code == terminal.KEY_RIGHT || code == 'l' { l.expand(true) }
+    else if code == terminal.KEY_LEFT { l.expand(false) }
+    else if code == terminal.KEY_TAB { l.tell(.Show(match l.s.tab { .Clean => .Grown, .Grown => .All, .All => .Clean })) }
+    else if code == '1' { l.tell(.Show(.Clean)) } else if code == '2' { l.tell(.Show(.Grown)) } else if code == '3' { l.tell(.Show(.All)) }
+    else if code == 't' { let names: Vec<str> = []; for (t, _) in l.s.tools() { names.push(t.clone()) }; l.tell(.Tool(next(names, l.s.tool))) }
+    else if code == 'd' {
+        let names: Vec<str> = []
+        for d in l.s.view.drives { names.push(d.name.clone()) }
+        let to = next(names, l.s.drive)
+        // Asking for the same one again turns the filter off.
+        l.tell(.Drive(if to.is_empty() { l.s.drive.clone() } else { to }))
+    }
+    else if code == 'a' { l.tell(.PickAll) }
+    else if code == 'o' { l.tell(.PickOld) }
+    else if code == 'n' { l.tell(.PickNone) }
+    else if code == 'c' { l.tell(.PlanMove) }
+    else if code == 's' { l.tell(.Scan) }
+    else if code == 'h' { l.tell(.Go(.Held)) }
+    else if code == ',' { l.tell(.Go(.Settings)) }
+    else if code == 'x' {
+        let spots = l.spots()
+        if l.at < spots.len() && spots[l.at].part is .Some(r) && l.row(r) is .Some(row) { l.tell(.Exclude(row.id.clone())) }
+        else { l.note = l.s.lang().t("Open the project and choose which of its folders to hide.", "Abrí el proyecto y elegí cuál de sus carpetas ocultar.") }
+    }
+    else if code == terminal.KEY_ESCAPE && l.s.screen == .Home { if !l.s.picked.is_empty() { l.tell(.PickNone) } else { l.expand(false) } }
+}
+
+priv fn Live.at_review(mut l: Live, code: u32) {
+    let purge = l.s.plan is .Some(p) && p.kind == .Purge
+    if code == terminal.KEY_ESCAPE || code == 'n' { l.tell(.Back) }
+    else if purge && code == ' ' { l.tell(.Understood) }
+    else if code == terminal.KEY_ENTER {
+        if purge && !l.s.understood { l.note = l.s.lang().t("First press space to say you understand it cannot be undone.", "Primero apretá espacio para decir que entendés que no se puede deshacer.") }
+        else { l.tell(.Confirm) }
+    }
+}
+
+priv fn Live.at_held(mut l: Live, code: u32) {
+    if code == terminal.KEY_ESCAPE { if l.s.conflict.is_empty() { l.tell(.Back) } else { l.tell(.KeepBoth) } }
+    else if code == ' ' || code == terminal.KEY_ENTER { l.toggle() }
+    else if code == 'a' { l.tell(.PickAllHeld) }
+    else if code == 'f' { l.tell(.PlanPurge) }
+    else if code == 'r' && l.at < l.s.view.held.len() {
+        let id = l.s.view.held[l.at].id.clone()
+        // The second time, next to the folder that took its place.
+        let aside = l.s.conflict == id
+        l.tell(.Restore { id, aside })
+    }
+}
+
+/// A folder written by hand, or dragged to the terminal.
+priv fn Live.write(mut l: Live, code: u32, want: Want, jobs: std.sync.Channel<drain.work.Job>) -> tui.Action {
+    if code == terminal.KEY_ESCAPE { l.want = .None }
+    else if code == terminal.KEY_BACKSPACE {
+        let text = ""
+        let n: u64 = 0
+        for _ in l.text.chars() { n += 1 }
+        for c in l.text.chars() { if n > 1 { text.push_char(c); n -= 1 } }
+        l.text = text
+    }
+    else if code == terminal.KEY_ENTER {
+        // Dragging a folder writes it between quotes.
+        let path = drain.os.native(std.text.trim(l.text.replace("\"", "")))
+        l.want = .None
+        if !path.is_empty() {
+            let _ = match want { .Root(kind) => jobs.send(.AddRoot { path, kind }), .Hide => jobs.send(.ExcludePath { path }) }
+        }
+    }
+    else if code >= 32 && code < 0xE000 && std.text.Char.check(code) is .Some(c) { l.text.push_char(c) }
+    .Redraw
+}
+
+// What it looks like
+
+priv fn say(mut v: tui.View<Msg>, bits: Vec<drain.term.Bit>) {
+    let light = v.theme().mode is .Light
+    v.rich(.{ width: .Fill }) { v =>
+        for b in bits {
+            let ink = if b.tone.rgb(light) is .Some(c) { ui.tokens.PackedColor.hex(c) } else { ui.tokens.PackedColor.default() }
+            v.span(b.text, .{ foreground: ink, bold: b.bold })
+        }
+    }
+}
+
+priv fn plain(mut v: tui.View<Msg>, text: str, tone: drain.term.Tone = .Plain, bold: bool = false) { say(mut v, [drain.term.bit(text, tone, bold)]) }
+
+/// A paragraph that breaks by words.
+priv fn para(mut v: tui.View<Msg>, text: str, tone: drain.term.Tone) {
+    let light = v.theme().mode is .Light
+    let ink = if tone.rgb(light) is .Some(c) { ui.tokens.PackedColor.hex(c) } else { ui.tokens.PackedColor.default() }
+    v.text(text, .{ foreground: ink, width: .Fill, wrap: true })
+}
+
+/// A line of a list. The one with the cursor stands out.
+priv fn entry(mut v: tui.View<Msg>, i: u64, on: bool, bits: Vec<drain.term.Bit>) {
+    let back = if on { v.theme().selected } else { ui.tokens.PackedColor.default() }
+    v.row_keyed("line-$i", width: .Fill, background: back) { v => say(mut v, bits) }
+    v.on_click(.Line(i))
+}
+
+priv fn mark(all: bool, some: bool) -> drain.term.Bit { if all { drain.term.bit("[x] ", .Hot, true) } else if some { drain.term.bit("[-] ", .Hot) } else { drain.term.bit("[ ] ", .Dim) } }
+
+pub fn draw(mut l: Live, mut v: tui.View<Msg>) {
+    let (w, h) = (v.width().to_u64(), v.height().to_u64())
+    let g = l.s.lang()
+    if w < 40 || h < 10 { v.text(g.t("Make the terminal bigger to use Drain.", "Agrandá la terminal para usar Drain."), .{ wrap: true, width: .Fill }); return }
+    let wide = w - 4
+    v.col(width: .Fill, height: .Fill, padding: .xy(2, 0)) { v =>
+        if !l.s.broken.is_empty() {
+            plain(mut v, "")
+            plain(mut v, g.t("Drain cannot open its data", "Drain no puede abrir sus datos"), .Bad, true)
+            para(mut v, g.say(l.s.broken), .Plain)
+            plain(mut v, g.t("q  close", "q  cerrar"), .Dim)
+        }
+        else if l.s.loading || l.s.busy != .No || (l.s.scanning && l.s.view.results is .None) { busy(l, mut v, wide, h) }
+        else {
+            match l.s.screen {
+                .Home | .About => home(mut l, mut v, wide, h)
+                .Review => review(mut l, mut v, wide, h)
+                .Report => report(mut l, mut v, wide, h)
+                .Held => held(mut l, mut v, wide, h)
+                .Settings => settings(mut l, mut v, wide, h)
+            }
+        }
+    }
+    if l.help { help(l, mut v, w) }
+}
+
+/// First line in sight for the cursor to stay on the screen.
+priv fn Live.window(mut l: Live, n: u64, rows: u64) -> (u64, u64) {
+    if l.at < l.top { l.top = l.at }
+    if rows > 0 && l.at >= l.top + rows { l.top = l.at + 1 - rows }
+    if l.top + rows > n { l.top = if n > rows { n - rows } else { 0 } }
+    (l.top, std.num.min(l.top + rows, n))
+}
+
+priv fn foot(l: Live, mut v: tui.View<Msg>, keys: Vec<(str, str)>) {
+    let g = l.s.lang()
+    if !l.s.error.is_empty() { plain(mut v, g.say(l.s.error), .Bad) }
+    else if !l.note.is_empty() { plain(mut v, l.note, .Warn) }
+    else if !l.s.done.is_empty() { plain(mut v, l.s.done, .Good) }
+    else if !l.s.view.notice.is_empty() { plain(mut v, g.say(l.s.view.notice), .Warn) }
+    else { plain(mut v, "") }
+    let bits: Vec<drain.term.Bit> = []
+    for (key, what) in keys { bits.push(drain.term.bit(key, .Plain, true)); bits.push(drain.term.bit(" $what   ", .Dim)) }
+    say(mut v, bits)
+}
+
+/// The sphere while something goes on, with what it is doing below.
+priv fn busy(l: Live, mut v: tui.View<Msg>, w: u64, h: u64) {
+    let g = l.s.lang()
+    let rows = std.num.clamp(h - 7, 3, 20)
+    let cols = std.num.min(rows * 5 / 2, w)
+    let purge = l.s.busy == .Purging
+    let (big, small, part): (str, str, f32) = if l.s.running() {
+        let whole = if l.s.plan is .Some(p) { p.bytes } else { 0 }
+        let at = if purge { std.num.max(l.s.freeing, l.s.step.bytes) } else { l.s.step.bytes }
+        let part = if whole == 0 { 0.0 } else { std.num.clamp((std.num.max(at, l.s.step.passed).to_f64() / whole.to_f64()).to_f32(), 0.0, 1.0) }
+        ("${if purge { g.t("Freeing space", "Liberando espacio") } else { g.t("Moving to quarantine", "Moviendo a la cuarentena") }}: ${drain.text.size(g, at)} ${g.t("of", "de")} ${drain.text.size(g, whole)}", "${drain.text.count(g, l.s.step.done)} ${g.t("of", "de")} ${drain.text.folders(g, l.s.step.total)}", part)
+    } else if l.s.busy == .Planning { (g.t("Checking what you selected", "Comprobando lo que elegiste"), g.t("Drain looks inside each folder before moving it.", "Drain mira cada carpeta por dentro antes de moverla."), 0.0) }
+    else if l.s.busy == .Restoring { (g.t("Restoring", "Restaurando"), "", 0.0) }
+    else if l.s.scanning { (drain.cli.doing(l.s.progress, g), g.t("It only reads names, sizes and dates.", "Solo mira nombres, tamaños y fechas."), 0.0) }
+    else { (g.t("Opening", "Abriendo"), g.t("If another Drain is working, this waits for it to finish.", "Si hay otro Drain trabajando, espera a que termine."), 0.0) }
+    v.col(width: .Fill, height: .Fill, align: .Center, justify: .Center) { v =>
+        let lines = drain.orb.frame(cols, rows, drain.orb.Orb { ms: l.s.phase, files: if l.s.scanning { l.s.progress.files } else { 10_000 }, out: purge, gone: if purge { part } else { 0.0 } })
+        for i in 0..rows { v.text(lines[i], .{ foreground: ui.tokens.PackedColor.hex(drain.orb.ink(i.to_f32() / rows.to_f32())) }) }
+        v.text("")
+        v.text(big, .{ bold: true })
+        v.text(small, .{ foreground: v.theme().quiet.foreground })
+        if l.s.running() {
+            let (on, off) = drain.term.bar((part * 1000.0).to_u64(), 1000, std.num.min(40, w))
+            v.text("$on$off", .{ foreground: ui.tokens.PackedColor.hex(0xFF5C37) })
+        }
+        v.text("")
+        v.text(if l.s.stopping { g.t("Stopping", "Frenando") } else if l.s.running() { g.t("esc  stop after this folder", "esc  frenar después de esta carpeta") } else if l.s.scanning { g.t("esc  cancel     q  close", "esc  cancelar     q  cerrar") } else { "" }, .{ foreground: v.theme().quiet.foreground })
+    }
+}
+
+/// The mark and the numbers, or a single line where there is no room. Returns how many lines it took.
+priv fn head(l: Live, r: drain.engine.Results, mut v: tui.View<Msg>, w: u64, h: u64) -> u64 {
+    let g = l.s.lang()
+    if h < 28 || w < 70 {
+        say(mut v, [drain.term.bit("Drain ", .Hot, true), drain.term.bit(drain.text.size(g, l.s.cleanable), .Warn, true), drain.term.bit(" ${g.t("can be cleaned", "se pueden limpiar")} · ${g.t("scanned", "medido")} ${drain.text.ago(g, l.s.now - r.scan.finished)}", .Dim)])
+        return 1
+    }
+    let side = drain.term.summary(l.s.view, r, g, l.s.now)
+    // One more row of the mark for each one the screen can spare.
+    let rows = std.num.clamp(std.num.max(side.len() + 1, h / 3), 12, 15)
+    let art = drain.term.mark(rows * 2, rows)
+    for i in 0..rows {
+        let bits: Vec<drain.term.Bit> = [drain.term.bit(art[i], .Art(i.to_f32() / rows.to_f32())), drain.term.bit("   ")]
+        if i > 0 && i <= side.len() { for b in side[i - 1] { bits.push(b.clone()) } }
+        say(mut v, bits)
+    }
+    plain(mut v, "")
+    rows + 1
+}
+
+/// Nothing measured yet: somebody canceled the first scan.
+priv fn welcome(l: Live, mut v: tui.View<Msg>, h: u64) {
+    let g = l.s.lang()
+    let art = drain.term.mark(28, 14)
+    if h >= 24 { for i in 0..art.len() { plain(mut v, art[i], .Art(i.to_f32() / 14.0)) } }
+    plain(mut v, g.t("See what takes up space", "Ver qué ocupa espacio"), .Plain, true)
+    para(mut v, g.t("Drain looks for projects, dependencies and agents on your drives and shows what you can clean. It only reads names, sizes and dates. Nothing is deleted unless you choose it.", "Drain busca proyectos, dependencias y agentes en tus discos y te muestra qué podés limpiar. Solo mira nombres, tamaños y fechas. No borra nada sin que lo elijas."), .Dim)
+    plain(mut v, "")
+    foot(l, mut v, [("s", g.t("scan", "buscar")), (",", g.t("settings", "ajustes")), ("?", g.t("help", "ayuda")), ("q", g.t("close", "cerrar"))])
+}
+
+priv fn home(mut l: Live, mut v: tui.View<Msg>, w: u64, h: u64) {
+    let .Some(r) = l.s.view.results else { welcome(l, mut v, h); return }
+    let g = l.s.lang()
+    let used = head(l, r, mut v, w, h)
+    let tabs: Vec<drain.term.Bit> = []
+    for (tab, name) in [(drain.app.Tab.Clean, g.t("To clean", "Para limpiar")), (drain.app.Tab.Grown, g.t("Grew", "Creció")), (drain.app.Tab.All, g.t("All", "Todo"))] {
+        let on = tab == l.s.tab
+        tabs.push(drain.term.bit(if on { "[$name] " } else { " $name  " }, if on { .Hot } else { .Dim }, on))
+    }
+    if !l.s.tool.is_empty() { tabs.push(drain.term.bit("  ${g.t("Type", "Tipo")}: ${l.s.tool}", .Warn)) }
+    if !l.s.drive.is_empty() { tabs.push(drain.term.bit("  ${g.t("Drive", "Disco")}: ${l.s.drive}", .Warn)) }
+    if l.s.scanning { tabs.push(drain.term.bit("  ${drain.cli.doing(l.s.progress, g)}", .Warn)) }
+    say(mut v, tabs)
+    plain(mut v, drain.term.left("", 0))
+    let spots = l.spots()
+    let room = h - used - 6 - about(h)
+    let (from, to) = l.window(spots.len(), room)
+    let most = if l.s.bunches.is_empty() { 1 } else { l.s.bunches[0].bytes }
+    for i in from..to {
+        let b = l.s.bunches[spots[i].bunch]
+        if spots[i].part is .Some(ix) { if ix < r.rows.len() { entry(mut v, i, i == l.at, l.part(r.rows[ix], w)) } } else { entry(mut v, i, i == l.at, l.bunch(b, w, most)) }
+    }
+    if spots.is_empty() { plain(mut v, if !l.s.tool.is_empty() || !l.s.drive.is_empty() { g.t("Nothing matches those filters.", "No hay nada con esos filtros.") } else if l.s.tab == .Grown { g.t("Nothing grew since the previous scan.", "Nada creció desde la medición anterior.") } else { g.t("There is nothing to clean right now.", "No hay nada para limpiar en este momento.") }, .Dim) }
+    for _ in std.num.max(to - from, if spots.is_empty() { 1 } else { 0 })..room { plain(mut v, "") }
+    plain(mut v, "")
+    detail(l, r, spots, mut v, w, h)
+    let n = l.s.picked.len()
+    let keys: Vec<(str, str)> = if n > 0 { [("c", "${g.t("clean", "limpiar")} ${drain.text.size(g, l.s.picked_bytes())}"), ("n", g.t("clear", "desmarcar"))] } else { [(g.t("space", "espacio"), g.t("select", "marcar")), ("a", g.t("all", "todo"))] }
+    let old = l.s.offers().1
+    if n == 0 && old > 0 { keys.push(("o", g.t("old ones", "los viejos"))) }
+    keys.push(("enter", g.t("open", "abrir")))
+    if l.s.view.held_bytes > 0 { keys.push(("h", g.t("quarantine", "cuarentena"))) }
+    keys.push(("s", g.t("scan", "buscar")))
+    keys.push(("?", g.t("help", "ayuda")))
+    keys.push(("q", g.t("close", "cerrar")))
+    foot(l, mut v, keys)
+}
+
+priv fn Live.bunch(l: Live, b: drain.app.Bunch, w: u64, most: u64) -> Vec<drain.term.Bit> {
+    let g = l.s.lang()
+    let ids = l.s.movable(b)
+    let n: u64 = 0
+    for id in ids { if l.s.picked.contains(id) { n += 1 } }
+    let (age, bar): (u64, u64) = (if w >= 66 { 15 } else { 0 }, if w >= 90 { 14 } else { 0 })
+    // Two for the arrow, four for the box and ten for the size.
+    let free = w - 16 - age - bar
+    let name = std.num.min(free / 2, 34)
+    let out: Vec<drain.term.Bit> = [
+        drain.term.bit(if l.s.expanded == b.key { "▾ " } else { "▸ " }, .Dim)
+        if ids.is_empty() { drain.term.bit(" ·  ", .Dim) } else { mark(n == ids.len(), n > 0) }
+        drain.term.bit("${drain.term.left(g.say(b.name), name - 1)} ", .Plain, n > 0)
+        drain.term.bit("${drain.term.left(b.tools, free - name - 1)} ", .Dim)
+    ]
+    if bar > 0 {
+        let (on, off) = drain.term.bar(b.bytes, most, bar - 2)
+        out.push(drain.term.bit(on, .Hot))
+        out.push(drain.term.bit("$off  ", .Dim))
+    }
+    if age > 0 { out.push(drain.term.bit(drain.term.left(drain.text.ago(g, l.s.now - b.used), age), if l.s.is_old(b) { .Warn } else { .Dim })) }
+    out.push(drain.term.bit(drain.term.right(drain.text.size(g, b.bytes), 10), .Plain, true))
+    out
+}
+
+priv fn Live.part(l: Live, r: drain.engine.Row, w: u64) -> Vec<drain.term.Bit> {
+    let g = l.s.lang()
+    let free = w - 18
+    let name = std.num.min(free / 2, 34)
+    [
+        drain.term.bit("    ")
+        if r.e.movable { mark(l.s.picked.contains(r.id), false) } else { drain.term.bit(" ·  ", .Dim) }
+        drain.term.bit("${drain.term.left(g.say(r.e.kind.facts().title.to_owned()), name - 1)} ")
+        drain.term.bit(drain.term.left(g.say(r.e.short), free - name), .Dim)
+        drain.term.bit(drain.term.right(drain.text.size(g, r.e.allocated), 10))
+    ]
+}
+
+/// Lines for the one with the cursor.
+priv fn about(h: u64) -> u64 { if h >= 24 { 3 } else { 1 } }
+
+/// What the one with the cursor is, what happens without it and where it is.
+priv fn detail(l: Live, r: drain.engine.Results, spots: Vec<Spot>, mut v: tui.View<Msg>, w: u64, h: u64) {
+    let g = l.s.lang()
+    let lines: Vec<str> = ["", "", ""]
+    if l.at < spots.len() {
+        let b = l.s.bunches[spots[l.at].bunch]
+        if spots[l.at].part is .Some(ix) && ix < r.rows.len() {
+            let e = r.rows[ix].e
+            let f = e.kind.facts()
+            lines[0] = g.say(f.reason.to_owned())
+            lines[1] = if e.movable { g.say(f.cost.to_owned()) } else if e.blocked.is_empty() { g.t("Drain only measures this kind.", "Drain solo mide este tipo.") } else { g.t("Right now ${e.blocked}.", "En este momento ${g.say(e.blocked)}.") }
+            lines[2] = drain.term.short(e.path, l.home)
+        } else {
+            let e = r.rows[b.rows[0]].e
+            lines[1] = "${drain.text.folders(g, b.rows.len())}: ${b.tools}"
+            lines[2] = drain.term.short(if e.home.is_empty() { e.path } else { e.home }, l.home)
+        }
+    }
+    for i in 3 - about(h)..3 { plain(mut v, drain.term.cut(lines[i], w), .Dim) }
+}
+
+priv fn title(mut v: tui.View<Msg>, text: str, more: str) { plain(mut v, ""); say(mut v, [drain.term.bit(text, .Hot, true), drain.term.bit("  $more", .Dim)]); plain(mut v, "") }
+
+/// Folders of a plan or of its result, in the order they came.
+priv fn folders(mut l: Live, all: Vec<drain.engine.Item>, mut v: tui.View<Msg>, w: u64, room: u64) {
+    let g = l.s.lang()
+    let (from, to) = l.window(all.len(), room)
+    let name = std.num.min((w - 12) / 3, 34)
+    for i in from..to {
+        let it = all[i]
+        let who = if it.project.is_empty() { g.say(it.tool) } else { it.project.clone() }
+        let what = if it.blocked.is_empty() { if w < 100 { drain.term.short(it.path, l.home) } else { "${drain.term.left(g.say(it.kind.facts().title.to_owned()), 26)} ${drain.term.short(it.path, l.home)}" } } else { g.t("Skipped: ${it.blocked}.", "Se omite: ${g.say(it.blocked)}.") }
+        entry(mut v, i, i == l.at, [drain.term.bit("${drain.term.left(who, name)} "), drain.term.bit(drain.term.left(what, w - name - 11), if it.blocked.is_empty() { .Dim } else { .Warn }), drain.term.bit(drain.term.right(drain.text.size(g, it.bytes), 10), .Plain, true)])
+    }
+    for _ in to - from..room { plain(mut v, "") }
+}
+
+priv fn review(mut l: Live, mut v: tui.View<Msg>, w: u64, h: u64) {
+    let .Some(p) = l.s.plan else { return }
+    let g = l.s.lang()
+    let purge = p.kind == .Purge
+    title(mut v, if purge { g.t("Delete for good", "Borrar para siempre") } else { g.t("Review before cleaning", "Revisar antes de limpiar") }, "${drain.text.size(g, p.bytes)} ${g.t("in", "en")} ${drain.text.folders(g, p.count)}")
+    plain(mut v, if purge { g.t("They skip the Recycle Bin and Drain cannot bring them back.", "No pasan por la papelera y Drain no las puede recuperar.") } else { g.t("They go to quarantine first, so you can put them back.", "Primero van a la cuarentena, así que las podés devolver.") }, if purge { .Bad } else { .Plain })
+    plain(mut v, "")
+    folders(mut l, p.items, mut v, w, h - 9)
+    plain(mut v, "")
+    if purge { say(mut v, [mark(l.s.understood, false), drain.term.bit(g.t("I understand this cannot be undone", "Entiendo que no se puede deshacer"))]) } else { plain(mut v, "") }
+    let size = drain.text.size(g, p.bytes)
+    let keys: Vec<(str, str)> = if p.count == 0 { [] } else if !purge { [("enter", g.t("move $size to quarantine", "mover $size a la cuarentena"))] } else if l.s.understood { [("enter", g.t("delete $size", "borrar $size"))] } else { [(g.t("space", "espacio"), g.t("I understand", "entiendo"))] }
+    keys.push(("esc", g.t("back", "volver")))
+    foot(l, mut v, keys)
+}
+
+priv fn report(mut l: Live, mut v: tui.View<Msg>, w: u64, h: u64) {
+    let .Some(r) = l.s.report else { return }
+    let g = l.s.lang()
+    let purge = r.kind == .Purge
+    let none = r.done.is_empty()
+    title(mut v, if none { g.t("Nothing changed", "No se cambió nada") } else if purge { g.t("Space freed", "Espacio liberado") } else { g.t("In quarantine", "En cuarentena") }, "${drain.text.size(g, r.bytes)} ${g.t("in", "en")} ${drain.text.folders(g, r.done.len())}")
+    plain(mut v, if none { g.t("Every folder stayed in its place. The reasons are below.", "Cada carpeta quedó en su lugar. Abajo están los motivos.") } else if purge { "${drain.text.size(g, l.s.view.freed)} ${g.t("freed so far", "liberados hasta ahora")}." } else { g.t("They still use disk. Free the space now, or keep them in case you need them.", "Todavía ocupan disco. Liberá el espacio ahora o guardalas por si las necesitás.") }, if purge { .Good } else { .Warn })
+    plain(mut v, "")
+    let all: Vec<drain.engine.Item> = []
+    for i in r.skipped { all.push(i.clone()) }
+    for i in r.done { all.push(i.clone()) }
+    folders(mut l, all, mut v, w, h - 8)
+    plain(mut v, "")
+    let keys: Vec<(str, str)> = []
+    if !purge && !none { keys.push(("f", "${g.t("free", "liberar")} ${drain.text.size(g, r.bytes)}")); keys.push(("h", g.t("quarantine", "cuarentena"))) }
+    keys.push(("enter", g.t("back to the list", "volver a la lista")))
+    foot(l, mut v, keys)
+}
+
+priv fn held(mut l: Live, mut v: tui.View<Msg>, w: u64, h: u64) {
+    let g = l.s.lang()
+    title(mut v, g.t("Quarantine", "Cuarentena"), "${drain.text.size(g, l.s.view.held_bytes)} ${g.t("still on disk", "todavía en el disco")} · ${drain.text.size(g, l.s.view.freed)} ${g.t("freed so far", "liberados hasta ahora")}")
+    let n = l.s.view.held.len()
+    if n == 0 { para(mut v, g.t("What you clean comes here first. You can put it back whenever you want.", "Lo que limpies pasa primero por acá. Podés devolverlo a su lugar cuando quieras."), .Dim) }
+    let room = h - 7
+    let (from, to) = l.window(n, room)
+    let name = std.num.min((w - 31) / 2, 30)
+    for i in from..to {
+        let x = l.s.view.held[i]
+        let whole = x.state == .Quarantined
+        let who = if x.project.is_empty() { g.say(x.tool) } else { x.project.clone() }
+        entry(mut v, i, i == l.at, [
+            if x.state is .Quarantined | .Purging { mark(drain.app.has(l.s.held, x.id), false) } else { drain.term.bit(" ·  ", .Dim) }
+            drain.term.bit("${drain.term.left(who, name)} ")
+            drain.term.bit("${drain.term.left(if whole { drain.term.short(x.original, l.home) } else { g.say(x.note) }, w - name - 31)} ", if whole { .Dim } else { .Warn })
+            drain.term.bit(drain.term.left(drain.text.ago(g, l.s.now - x.created), 15), .Dim)
+            drain.term.bit(drain.term.right(drain.text.size(g, x.print.allocated), 10), .Plain, true)
+        ])
+    }
+    for _ in std.num.max(to - from, if n == 0 { 1 } else { 0 })..room { plain(mut v, "") }
+    if !l.s.conflict.is_empty() { plain(mut v, g.t("There is a new folder in that place. Neither one was touched. r restores it next to it, esc leaves it here.", "Ya hay una carpeta nueva en ese lugar. No se tocó ninguna. r la restaura al lado, esc la deja acá."), .Warn) } else { plain(mut v, "") }
+    let keys: Vec<(str, str)> = []
+    if n > 0 {
+        keys.push((g.t("space", "espacio"), g.t("select", "marcar")))
+        keys.push(("a", g.t("all", "todo")))
+        keys.push(("r", g.t("restore", "restaurar")))
+        if !l.s.held.is_empty() { keys.push(("f", "${g.t("free", "liberar")} ${drain.text.size(g, l.s.held_bytes())}")) }
+    }
+    keys.push(("esc", g.t("back", "volver")))
+    foot(l, mut v, keys)
+}
+
+priv fn settings(mut l: Live, mut v: tui.View<Msg>, w: u64, h: u64) {
+    let g = l.s.lang()
+    title(mut v, g.t("Settings", "Ajustes"), "")
+    let all = l.choices()
+    let room = h - 7
+    let (from, to) = l.window(all.len(), room)
+    for i in from..to {
+        let bits: Vec<drain.term.Bit> = match all[i] {
+            .Language => [drain.term.bit(drain.term.left(g.t("Language", "Idioma"), 32)), drain.term.bit(g.t("English", "Español"), .Hot, true)]
+            .Old => [drain.term.bit(drain.term.left(g.t("Tell me about old projects", "Avisar si hay proyectos viejos"), 32)), drain.term.bit(if l.s.view.settings.old { g.t("yes", "sí") } else { "no" }, .Hot, true)]
+            .AddFolder => [drain.term.bit("+ ${g.t("Add folder", "Agregar carpeta")}", .Hot)]
+            .Hide => [drain.term.bit("+ ${g.t("Hide a folder", "Ocultar una carpeta")}", .Hot)]
+            .Root(id) => l.root(id, w)
+            .Hidden(id) => l.hidden(id, w)
+        }
+        entry(mut v, i, i == l.at, bits)
+    }
+    for _ in to - from..room { plain(mut v, "") }
+    if l.want is .Some(want) {
+        say(mut v, [drain.term.bit(if want == .Hide { g.t("Folder to hide: ", "Carpeta para ocultar: ") } else { g.t("Folder with projects: ", "Carpeta con proyectos: ") }, .Warn), drain.term.bit("${drain.term.cut(l.text, w - 26)}█")])
+        foot(l, mut v, [("enter", g.t("add", "agregar")), ("esc", g.t("cancel", "cancelar"))])
+        return
+    }
+    plain(mut v, "")
+    foot(l, mut v, [("enter", g.t("change", "cambiar")), ("x", g.t("remove from the list", "sacar de la lista")), ("esc", g.t("back", "volver"))])
+}
+
+priv fn Live.root(l: Live, id: u64, w: u64) -> Vec<drain.term.Bit> {
+    let g = l.s.lang()
+    for r in l.s.view.roots { if r.id == id { return [drain.term.bit("  ${drain.term.left(g.say(if r.alias.is_empty() { r.kind.label().to_owned() } else { r.alias.clone() }), 26)}"), drain.term.bit(drain.term.cut(drain.term.short(r.path, l.home), w - 28), .Dim)] } }
+    []
+}
+
+priv fn Live.hidden(l: Live, id: u64, w: u64) -> Vec<drain.term.Bit> {
+    for x in l.s.view.exclusions { if x.id == id { return [drain.term.bit("  ${drain.term.cut(drain.term.short(x.path, l.home), w - 2)}", .Dim)] } }
+    []
+}
+
+priv fn help(l: Live, mut v: tui.View<Msg>, w: u64) {
+    let g = l.s.lang()
+    let keys: Vec<(str, str)> = [
+        (g.t("arrows, j k", "flechas, j k"), g.t("move", "moverse"))
+        (g.t("space", "espacio"), g.t("select or clear", "marcar o desmarcar"))
+        ("enter", g.t("open a project and see its folders", "abrir un proyecto y ver sus carpetas"))
+        ("a", g.t("select everything, without the models", "marcar todo, sin los modelos"))
+        ("o", g.t("select projects untouched for ${drain.engine.OLD_DAYS}+ days", "marcar proyectos sin tocar hace más de ${drain.engine.OLD_DAYS} días"))
+        ("c", g.t("clean: it shows what it will move first", "limpiar: antes muestra qué va a mover"))
+        ("h", g.t("quarantine: restore, or delete for good", "cuarentena: restaurar o borrar para siempre"))
+        ("tab, 1 2 3", g.t("to clean, grew, all", "para limpiar, creció, todo"))
+        ("t, d", g.t("filter by type or drive", "filtrar por tipo o disco"))
+        ("x", g.t("do not show this folder again", "no mostrar más esta carpeta"))
+        ("s", g.t("scan again", "buscar de nuevo"))
+        (",", g.t("settings: language and folders", "ajustes: idioma y carpetas"))
+        ("q", g.t("close", "cerrar"))
+    ]
+    tui.kit.modal(mut v, "help", g.t("Keys", "Teclas"), .{ width: .Fixed(std.num.min(w - 4, 66).to_u16()) }) { v =>
+        for (key, what) in keys { say(mut v, [drain.term.bit(drain.term.left(key, 14), .Plain, true), drain.term.bit(what, .Dim)]) }
+        plain(mut v, "")
+        plain(mut v, drain.app.REPO, .Dim)
+    }
+}
