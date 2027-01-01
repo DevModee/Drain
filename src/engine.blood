@@ -16,9 +16,14 @@ pub struct Config {
     pub volume_base: str = ""
     /// Time without writes required before moving a cache.
     pub quiet_ms: i64 = 600_000
+    /// Where the variables of each tool say its cache is.
+    pub moved: Vec<Moved> = []
     /// Look for projects on every local drive, besides `home`.
     pub drives: bool = true
 }
+
+/// A cache somebody took out of its usual folder.
+pub struct Moved { pub kind: drain.rules.RootKind, pub path: str }
 
 @derive(Copy, Eq, Show)
 pub struct Delta {
@@ -263,7 +268,36 @@ priv fn Engine.known(g: Engine) -> Vec<Known> needs { drain.os.Files } {
         }
         out.push(Known { kind: .Pip, alias: "", path: at(g.config.local, if windows { "pip/Cache" } else { "pip" }) })
     }
+    for (kind, path) in tool_folders(home, g.config.local) { out.push(Known { kind, alias: "", path: path.clone() }) }
+    for m in g.config.moved { if drain.os.is_absolute(m.path) { out.push(Known { kind: m.kind, alias: "", path: drain.os.native(m.path) }) } }
     if !g.config.roaming.is_empty() { out.push(Known { kind: .Npm, alias: "", path: at(g.config.roaming, "npm-cache") }) }
+    out
+}
+
+/// Where each tool keeps what it downloads, unless told otherwise.
+priv fn tool_folders(home: str, local: str) -> Vec<(drain.rules.RootKind, str)> {
+    let out: Vec<(drain.rules.RootKind, str)> = []
+    if !home.is_empty() {
+        out.push((.Cargo, at(home, ".cargo")))
+        out.push((.Gradle, at(home, ".gradle")))
+        out.push((.Nuget, at(home, ".nuget/packages")))
+        out.push((.Go, at(home, "go/pkg/mod")))
+        out.push((.HuggingFace, at(home, ".cache/huggingface/hub")))
+        out.push((.Ollama, at(home, ".ollama/models")))
+        out.push((.LmStudio, at(home, ".lmstudio/models")))
+        out.push((.LmStudio, at(home, ".cache/lm-studio/models")))
+        if std.os.target() is .MacOs {
+            out.push((.Xcode, at(home, "Library/Developer/Xcode/DerivedData")))
+            out.push((.Pods, at(home, "Library/Caches/CocoaPods")))
+            // uv does not follow the custom of macOS.
+            out.push((.Uv, at(home, ".cache/uv")))
+        }
+    }
+    if !local.is_empty() {
+        out.push((.GoBuild, at(local, "go-build")))
+        out.push((.Playwright, at(local, "ms-playwright")))
+        if !(std.os.target() is .MacOs) { out.push((.Uv, at(local, if std.os.target() is .Windows { "uv/cache" } else { "uv" }))) }
+    }
     out
 }
 
@@ -441,7 +475,7 @@ priv fn Engine.allowed(g: Engine, e: drain.scan.Entry) -> drain.scan.Root needs 
     let (h, info) = drain.tree.open_exact(root.path, .Look, false) catch { b => { fail drain.tree.Blocked { why: "the folder it was found in: ${b.why}" } } }
     drain.os.close(h)
     if info.volume != root.volume || info.id != root.file_id { fail drain.tree.Blocked { why: "the folder it was found in was replaced" } }
-    if !drain.os.within(e.path, root.path) || drain.os.same(e.path, root.path) { fail drain.tree.Blocked { why: "it is outside the folder it was found in" } }
+    if !drain.os.within(e.path, root.path) || (drain.os.same(e.path, root.path) && !e.kind.whole()) { fail drain.tree.Blocked { why: "it is outside the folder it was found in" } }
     for x in g.store.state.exclusions {
         if drain.os.within(e.path, x.path) || drain.os.within(x.path, e.path) { fail drain.tree.Blocked { why: "it is hidden" } }
     }
@@ -513,8 +547,10 @@ pub fn Engine.run_move(mut g: Engine, plan: str, now: i64, cancel: std.sync.Atom
         let bytes = e.allocated
         try {
             let root = g.allowed(e)?
+            // The way back is rebuilt from above the cache when the cache itself is on the list.
+            let top = if drain.os.same(e.path, root.path) { drain.os.parent(root.path) ?? root.path.clone() } else { root.path.clone() }
             let bases = drain.quarantine.Bases { data: g.config.data.clone(), volume_base: g.config.volume_base.clone() }
-            let h = drain.quarantine.hold(mut g.store, bases, e, root.path, op, slot, g.config.quiet_ms, now, g.fault)?
+            let h = drain.quarantine.hold(mut g.store, bases, e, top, op, slot, g.config.quiet_ms, now, g.fault)?
             bytes = h.print.allocated
             if h.state != .Quarantined { why = if h.note.is_empty() { "the move could not be confirmed" } else { h.note } }
         } catch { drain.tree.Blocked { why: reason } => { why = reason } }

@@ -80,7 +80,25 @@ priv fn windows() -> drain.engine.Config needs { std.sys.Env } {
         if !path.is_empty() { system.push(path) }
     }
     let local = env("LOCALAPPDATA")
-    drain.engine.Config { data: drain.os.join(local, "Drain"), home: env("USERPROFILE"), local, roaming: env("APPDATA"), system }
+    drain.engine.Config { data: drain.os.join(local, "Drain"), home: env("USERPROFILE"), local, roaming: env("APPDATA"), system, moved: moved() }
+}
+
+/// Only the variables each tool documents for its cache. No settings file is read.
+priv fn moved() -> Vec<drain.engine.Moved> needs { std.sys.Env } {
+    let out: Vec<drain.engine.Moved> = []
+    let vars: [(str, drain.rules.RootKind, str); 12] = [
+        ("CARGO_HOME", .Cargo, ""), ("GRADLE_USER_HOME", .Gradle, ""), ("NUGET_PACKAGES", .Nuget, ""), ("GOMODCACHE", .Go, ""), ("GOCACHE", .GoBuild, "")
+        ("UV_CACHE_DIR", .Uv, ""), ("PLAYWRIGHT_BROWSERS_PATH", .Playwright, ""), ("PIP_CACHE_DIR", .Pip, ""), ("npm_config_cache", .Npm, "")
+        ("HF_HOME", .HuggingFace, "hub"), ("HF_HUB_CACHE", .HuggingFace, ""), ("OLLAMA_MODELS", .Ollama, "")
+    ]
+    for (name, kind, inside) in vars {
+        let path = env(name)
+        if !path.is_empty() { out.push(drain.engine.Moved { kind, path: if inside.is_empty() { path } else { drain.os.join(path, inside) } }) }
+    }
+    // GOPATH can be a list: the modules go in the first one.
+    let go = env("GOPATH").split(if std.os.target() is .Windows { ";" } else { ":" })
+    if !go[0].is_empty() { out.push(drain.engine.Moved { kind: .Go, path: drain.os.join(go[0], drain.os.native("pkg/mod")) }) }
+    out
 }
 
 priv fn unix(home: str) -> drain.engine.Config needs { std.sys.Env } {
@@ -91,7 +109,7 @@ priv fn unix(home: str) -> drain.engine.Config needs { std.sys.Env } {
     let cache = if mac { "$home/Library/Caches" } else if own && env("XDG_CACHE_HOME").starts_with("/") { env("XDG_CACHE_HOME") } else { "$home/.cache" }
     let system: Vec<str> = []
     for path in ["/bin", "/sbin", "/usr", "/lib", "/lib64", "/etc", "/boot", "/proc", "/sys", "/dev", "/run/systemd", "/System", "/Library", "/Applications"] { system.push(path.clone()) }
-    drain.engine.Config { data, home: home.clone(), local: cache, system }
+    drain.engine.Config { data, home: home.clone(), local: cache, system, moved: if own { moved() } else { [] } }
 }
 
 pub fn main() -> u8 {

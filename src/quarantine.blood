@@ -53,9 +53,13 @@ priv fn release(locks: Vec<drain.os.Handle>) needs { drain.os.Files } { for l in
 /// Takes the Cargo locks so no build starts in the middle.
 priv fn tool_locks(path: str, kind: drain.rules.Kind) -> Vec<drain.os.Handle> needs { drain.os.Files } fails { drain.tree.Blocked } {
     let held: Vec<drain.os.Handle> = []
-    if !(kind is .CargoIncremental | .CargoDeps | .CargoBuild) { return held }
-    let .Some(profile) = drain.os.parent(path) else { return held }
-    for name in [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"] {
+    let shared = kind is .CargoSources | .CargoCrates
+    if !shared && !(kind is .CargoIncremental | .CargoDeps | .CargoBuild) { return held }
+    let .Some(up) = drain.os.parent(path) else { return held }
+    // The locks of what is shared are in the Cargo home, above `registry`.
+    let profile = if shared { drain.os.parent(up) ?? up } else { up }
+    let names: Vec<str> = if shared { [".package-cache", ".package-cache-mutate"] } else { [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"] }
+    for name in names {
         let why = try {
             match drain.os.try_lock(drain.os.join(profile, name))? {
                 .Some(l) => { held.push(l); "" }

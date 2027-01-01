@@ -42,7 +42,7 @@ pub fn Print.same_place(p: Print, i: drain.os.Info) -> bool { p.volume == i.volu
 
 /// Walks with handles relative to the parent. Fails on links or anything unreadable.
 /// With `quick`, the data of each file comes from the listing of its folder, without opening it.
-/// `symlinks` records the Unix ones as one more file instead of failing.
+/// `symlinks` records each one as one more file instead of failing.
 pub fn read(root: drain.os.Handle, quick: bool = false, symlinks: bool = false) -> Tree needs { drain.os.Files } fails { Blocked } {
     let t = Tree {}
     walk(mut t, root, "", 0, quick, symlinks)?
@@ -158,6 +158,9 @@ pub fn check(path: str, kind: drain.rules.Kind, quiet_ms: i64, now: i64, to_move
     for d in tree.dirs { if !drain.rules.expected(kind, d, true) { fail Blocked { why: "it contains files the tool does not create" } } }
     for f in tree.files { if !drain.rules.expected(kind, f.rel, f.link) { fail Blocked { why: "it contains files the tool does not create" } } }
     if kind == .NodeModules && !drain.rules.only_packages(tree.dirs, { i => if i < tree.files.len() { .Some(tree.files[i].rel.clone()) } else { .None } }) {
+        fail Blocked { why: "it has folders that are not installed packages" }
+    }
+    if kind == .NugetPackages && !drain.rules.only_nuget(tree.dirs, { i => if i < tree.files.len() { .Some(tree.files[i].rel.clone()) } else { .None } }) {
         fail Blocked { why: "it has folders that are not installed packages" }
     }
     let versioned = drain.gitindex.tracked(path) catch { drain.gitindex.Doubt { why } => { fail Blocked { why } } }
