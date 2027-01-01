@@ -5,13 +5,15 @@ Package {
     src: "src"
     entry: "drain.main"
     toolchain: "0.0.28"
-    caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Process, .Scheduler]
+    caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Process, .Scheduler, .Tty]
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "motion", source: .Blood }
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
     ]
     ffi: Ffi {
         symbols: [
@@ -52,6 +54,7 @@ Package {
             "drain_fs_mkdir"
             "drain_fs_rmdir"
             "drain_fs_save"
+            "drain_fs_colors"
         ]
         windows: Link {
             c_sources: ["native/drain_shell.c", "native/drain_fs.c"]
