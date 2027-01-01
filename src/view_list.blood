@@ -33,7 +33,7 @@ pub fn actions(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
     if s.picked.is_empty() {
         let (all, old) = s.offers()
         v.row("quick", ui.Box { h: drain.look.fixed(40.0), align: .Center, gap: 9.0 }) { mut v =>
-            if all == 0 { drain.look.para(mut v, "none", if s.tab == .Clean { l.t("Whatever can be cleaned shows up here.", "Lo que se pueda limpiar aparece acá.") } else { l.t("Nothing on this list can be cleaned from Drain.", "Nada de esta lista se puede limpiar desde Drain.") }, 12.0, drain.look.DIM) }
+            if all == 0 { drain.look.para(mut v, "none", if s.cleanable > 0 && !s.bunches.is_empty() { l.t("Models are selected one by one, or all at once with their filter.", "Los modelos se eligen de a uno, o todos juntos con su filtro.") } else if s.tab == .Clean { l.t("Whatever can be cleaned shows up here.", "Lo que se pueda limpiar aparece acá.") } else { l.t("Nothing on this list can be cleaned from Drain.", "Nada de esta lista se puede limpiar desde Drain.") }, 12.0, drain.look.DIM) }
             else {
                 drain.look.button(mut v, "all", l.t("Select all", "Marcar todo"), .Plain, if old > 0 { 112.0 } else { 0.0 }, .PickAll)
                 if old > 0 { drain.look.button(mut v, "old", l.t("Untouched for ${drain.app.OLD_DAYS}+ days", "Sin cambios hace más de ${drain.app.OLD_DAYS} días"), .Plain, 0.0, .PickOld) }
@@ -162,10 +162,10 @@ priv fn hero(l: drain.lang.Lang, mut v: ui.View<drain.app.Msg>, bytes: u64, sub:
 
 /// A bar with one stretch per category. With a single category it would say nothing.
 priv fn split(l: drain.lang.Lang, mut v: ui.View<drain.app.Msg>, total: u64, items: Vec<drain.engine.Item>) {
-    let sums = [0u64, 0, 0]
-    let kinds: [drain.rules.Category; 3] = [.Builds, .Deps, .Agents]
+    let sums = [0u64, 0, 0, 0]
+    let kinds: [drain.rules.Category; 4] = [.Builds, .Deps, .Agents, .Models]
     let some: u64 = 0
-    for i in 0..3u64 {
+    for i in 0..4u64 {
         for it in items { if it.blocked.is_empty() && it.kind.facts().category == kinds[i] { sums[i] += it.bytes } }
         if sums[i] > 0 { some += 1 }
     }
@@ -173,7 +173,7 @@ priv fn split(l: drain.lang.Lang, mut v: ui.View<drain.app.Msg>, total: u64, ite
     drain.look.gap(mut v, "s0", 9.0)
     let room = drain.look.IN - 3.0 * (some - 1).to_f32()
     v.row("bar", ui.Box { h: drain.look.fixed(6.0), gap: 3.0 }) { mut v =>
-        for i in 0..3u64 {
+        for i in 0..4u64 {
             if sums[i] == 0 { continue }
             let st = v.style(ui.Style { radius: 3.0, bg: .Some(drain.look.rgb(drain.look.tint(kinds[i]))) })
             v.rect("b$i", ui.Box { w: drain.look.fixed(std.num.max(room * (sums[i].to_f64() / total.to_f64()).to_f32(), 6.0)), h: .Fill, style: st })
@@ -182,12 +182,12 @@ priv fn split(l: drain.lang.Lang, mut v: ui.View<drain.app.Msg>, total: u64, ite
     v.decorative()
     drain.look.gap(mut v, "s1", 5.0)
     v.row("legend", ui.Box { gap: 14.0 }) { mut v =>
-        for i in 0..3u64 {
+        for i in 0..4u64 {
             if sums[i] == 0 { continue }
             v.row("l$i", ui.Box { w: .Hug, align: .Center, gap: 5.0 }) { mut v =>
                 let st = v.style(ui.Style { radius: 3.5, bg: .Some(drain.look.rgb(drain.look.tint(kinds[i]))) })
                 v.rect("d", ui.Box { w: drain.look.fixed(7.0), h: drain.look.fixed(7.0), style: st })
-                let name = match kinds[i] { .Builds => l.t("Builds", "Compilaciones"), .Deps => l.t("Dependencies", "Dependencias"), .Agents => l.t("Agents", "Agentes") }
+                let name = match kinds[i] { .Builds => l.t("Builds", "Compilaciones"), .Deps => l.t("Dependencies", "Dependencias"), .Agents => l.t("Agents", "Agentes"), .Models => l.t("Models", "Modelos") }
                 drain.look.text(mut v, "t", "$name ${drain.text.size(l, sums[i])}", 11.5, drain.look.REGULAR, drain.look.DIM)
             }
         }
@@ -249,14 +249,16 @@ priv fn active(cards: Vec<drain.app.Card>) -> u64 {
 
 /// What the person will notice afterwards.
 priv fn consequences(l: drain.lang.Lang, items: Vec<drain.engine.Item>, mut v: ui.View<drain.app.Msg>) {
-    let (builds, modules, packages): (u64, u64, u64) = (0, 0, 0)
+    let (builds, modules, packages, models): (u64, u64, u64, u64) = (0, 0, 0, 0)
     for it in items {
         if !it.blocked.is_empty() { continue }
-        match it.kind { .NodeModules => { modules += 1 }, .NpmContent => { packages += 1 }, _ => { builds += 1 } }
+        if it.kind == .NodeModules { modules += 1; continue }
+        match it.kind.facts().category { .Deps => { packages += 1 }, .Models => { models += 1 }, _ => { builds += 1 } }
     }
     if builds > 0 { note(mut v, "n2", .Cube, drain.look.HOT, l.t("The next build takes longer: it creates these files again.", "La próxima compilación tarda más: vuelve a crear estos archivos.")) }
     if modules > 0 { note(mut v, "n3", .Layers, drain.look.LAVENDER, l.t("Reinstall the dependencies before using ${if modules == 1 { "that project" } else { "those projects" }} again.", "Reinstalá las dependencias antes de volver a usar ${if modules == 1 { "ese proyecto" } else { "esos proyectos" }}.")) }
-    if packages > 0 { note(mut v, "n4", .Layers, drain.look.LAVENDER, l.t("npm downloads its packages again when it needs them.", "npm vuelve a descargar los paquetes cuando los necesita.")) }
+    if packages > 0 { note(mut v, "n4", .Layers, drain.look.LAVENDER, l.t("Each tool downloads its packages again when it needs them.", "Cada herramienta vuelve a descargar sus paquetes cuando los necesita.")) }
+    if models > 0 { note(mut v, "n5", .Box, drain.look.MINT, l.t("To use ${if models == 1 { "that model" } else { "those models" }} again you have to download ${if models == 1 { "it" } else { "them" }}.", "Para volver a usar ${if models == 1 { "ese modelo" } else { "esos modelos" }} hay que descargar${if models == 1 { "lo" } else { "los" }} de nuevo.")) }
 }
 
 const QUEUE: u64 = 4

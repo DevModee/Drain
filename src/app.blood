@@ -240,8 +240,8 @@ pub fn update(mut s: State, move m: Msg) {
             for b in s.bunches { if b.key == key { ids = s.movable(b) } }
             s.flip_all(ids)
         }
-        .PickAll => { for b in s.bunches { for id in s.movable(b) { let _ = s.picked.insert(id.clone()) } } }
-        .PickOld => { for b in s.bunches { if s.is_old(b) { for id in s.movable(b) { let _ = s.picked.insert(id.clone()) } } } }
+        .PickAll => { for b in s.bunches { for id in s.offered(b) { let _ = s.picked.insert(id.clone()) } } }
+        .PickOld => { for b in s.bunches { if s.is_old(b) { for id in s.offered(b) { let _ = s.picked.insert(id.clone()) } } } }
         .PickNone => s.picked = Set.new()
         .More => { s.limit += PAGE }
         .PlanMove => if s.busy == .No && !s.scanning && !s.picked.is_empty() { s.busy = .Planning; s.error = ""; s.ask(.PlanMove { ids: s.picked_ids() }) }
@@ -490,6 +490,10 @@ pub fn State.movable(s: State, b: Bunch) -> Vec<str> {
     ids
 }
 
+/// What selecting everything takes. A model weighs as much as hundreds of caches and its date says
+/// when it was downloaded, not when it was used: it is selected by hand or with its filter on.
+priv fn State.offered(s: State, b: Bunch) -> Vec<str> { if b.category == .Models && s.tool.is_empty() { [] } else { s.movable(b) } }
+
 /// Selects everything, or nothing if everything was selected.
 priv fn State.flip_all(mut s: State, ids: Vec<str>) {
     let all = for id in ids { if !s.picked.contains(id) { break false } } else { true }
@@ -501,7 +505,11 @@ pub fn State.is_old(s: State, b: Bunch) -> bool { s.now - b.newest > OLD_DAYS * 
 /// How much the list offers to select, and how much of it is old.
 pub fn State.offers(s: State) -> (u64, u64) {
     let (all, old): (u64, u64) = (0, 0)
-    for b in s.bunches { all += b.movable; if s.is_old(b) { old += b.movable } }
+    for b in s.bunches {
+        let n = s.offered(b).len()
+        all += n
+        if s.is_old(b) { old += n }
+    }
     (all, old)
 }
 
