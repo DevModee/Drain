@@ -1,0 +1,205 @@
+/// The commands and the screen of the terminal, without a terminal.
+namespace drain.cli_tests
+
+const DAY: i64 = 86_400_000
+const MB: u64 = 1_048_576
+
+test "options are read in any order and mistakes are told" {
+    let o = drain.cli.read(["clean", "vein", "--tool", "Rust", "--yes", "--json", "other"])
+    assert o.bad.is_empty() && o.command == "clean" && o.words == ["vein", "other"] && o.tool == "Rust" && o.yes && o.json && !o.all
+    assert drain.cli.read([]).command.is_empty()
+    assert drain.cli.read(["--version"]).command == "version" && drain.cli.read(["scan", "-h"]).command == "help"
+    let wrong: Vec<Vec<str>> = [["delete"], ["--force"], ["clean", "--tool"], ["--lang", "fr"]]
+    for words in wrong { assert !drain.cli.read(words).bad.is_empty() }
+}
+
+test "what to clean is chosen by project, tool, folder, ID or age" {
+    let .Some(r) = drain.app_tests.view().results else { assert false; return }
+    assert drain.cli.choose(drain.cli.Options {}, r, 0).len() == 6
+    assert drain.cli.choose(drain.cli.Options { words: ["VEIN"] }, r, 0).len() == 3
+    assert drain.cli.choose(drain.cli.Options { words: ["vein", "tienda"] }, r, 0).len() == 5
+    assert drain.cli.choose(drain.cli.Options { tool: "rust" }, r, 0).len() == 2
+    assert drain.cli.choose(drain.cli.Options { words: ["c"] }, r, 0).len() == 1
+    assert drain.cli.choose(drain.cli.Options { words: [drain.os.native("D:/web")] }, r, 0).len() == (if std.os.target() is .Windows { 2 } else { 0 })
+    assert drain.cli.choose(drain.cli.Options { words: ["nothing"] }, r, 0).len() == 0
+    // Largest first.
+    assert drain.cli.choose(drain.cli.Options {}, r, 0)[0].id == "b"
+}
+
+test "only one Drain has the data, and each one sees what the other did" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        drain.fixture.cargo(drain.os.native("$r/dev/vein"), 100_000)?
+        let a = drain.fixture.engine(r)?
+        let b = drain.engine.open(drain.fixture.config(r))?
+        let now = drain.fixture.now()
+
+        let turn = a.enter()?
+        let busy = try { drain.os.close(b.enter()?); false } catch { drain.store.Problem { busy, .. } => busy }
+        assert busy
+        let shut = try { let _ = drain.engine.open(drain.fixture.config(r))?; false } catch { drain.store.Problem { busy, .. } => busy }
+        assert shut
+        // Reading does not need the turn.
+        assert drain.engine.peek(drain.fixture.config(r))? is .Some(p) && p.view().results is .Some(_)
+        let plan = a.plan_move(drain.fixture.caches(a), now)?
+        let _ = a.run_move(plan.id, now, drain.fixture.go(), { _ => () })?
+        drain.os.close(turn)
+
+        assert b.behind() && b.view().held.is_empty()
+        drain.os.close(b.enter()?)
+        assert !b.behind() && b.view().held.len() == 1
+        // What one restores is not in quarantine for the other.
+        let mine = b.enter()?
+        let _ = b.restore(b.view().held[0].id, false)?
+        drain.os.close(mine)
+        drain.os.close(a.enter()?)
+        assert a.view().held.is_empty() && a.view().held_bytes == 0
+    }
+}
+
+test "a plan does not survive what another Drain did" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        drain.fixture.cargo(drain.os.native("$r/dev/vein"), 100_000)?
+        let a = drain.fixture.engine(r)?
+        let b = drain.engine.open(drain.fixture.config(r))?
+        drain.os.close(a.enter()?)
+        let plan = a.plan_move(drain.fixture.caches(a), drain.fixture.now())?
+        drain.os.close(b.enter()?)
+        drain.os.close(a.enter()?)
+        let ran = try { let _ = a.run_move(plan.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?; true } catch { drain.store.Problem { .. } => false }
+        assert !ran && !drain.os.gone(drain.fixture.incremental(drain.os.native("$r/dev/vein")))
+    }
+}
+
+test "old projects are told once a week, and only when somebody left them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        drain.fixture.cargo(drain.os.native("$r/dev/vein"), 200_000)?
+        let g = drain.fixture.engine(r)?
+        g.config.old_bytes = 1
+        let now = drain.fixture.now()
+        let .Some(s) = g.view().results else { assert false; return }
+        assert drain.engine.old_projects(s, now) == (0, 0)
+        let (bytes, n) = drain.engine.old_projects(s, now + 31 * DAY)
+        assert bytes == s.cleanable && n == 1
+        // The first time it waits a day, and nobody left anything yet.
+        assert g.next_old_in(now) is .Some(0) && g.old_notice(now)?.is_empty()
+        assert g.next_old_in(now) is .Some(left) && left == DAY
+        assert g.old_notice(now + DAY)?.is_empty()
+        // With a recent scan of a project nobody touched, it speaks, and then it waits a week.
+        drain.fixture.measure(mut g, 40 * DAY)?
+        let said = g.old_notice(now + 40 * DAY)?
+        assert said.contains("1 project ") && said.contains("30 days")
+        assert g.old_notice(now + 41 * DAY)?.is_empty()
+        assert g.next_old_in(now + 41 * DAY) is .Some(more) && more == 6 * DAY
+        let quiet = g.store.state.settings
+        quiet.old = false
+        g.set_settings(quiet)?
+        assert g.next_old_in(now + 60 * DAY) is .None && g.old_notice(now + 60 * DAY)?.is_empty()
+        // Nothing moved.
+        assert g.view().held.is_empty()
+    }
+}
+
+// The screen
+
+priv fn live() -> drain.cli_screen.Live { drain.cli_screen.Live { s: drain.app_tests.ready(), home: drain.os.native("C:/casa") } }
+
+priv fn screen(mut l: drain.cli_screen.Live, cols: u16, rows: u16) -> str {
+    let a = tui.TestApp.new<drain.cli_screen.Msg>(cols, rows)
+    let _ = a.draw { mut v => drain.cli_screen.draw(mut l, mut v) }
+    a.text()
+}
+
+/// Presses keys and returns what the last one asked for.
+priv fn keys(mut l: drain.cli_screen.Live, codes: Vec<u32>, jobs: std.sync.Channel<drain.work.Job>, cancel: std.sync.Atomic<u32>) -> tui.Action {
+    let act: tui.Action = .None
+    let nothing: Vec<u8> = []
+    for code in codes { act = l.hear(.Key { code, mods: 0, kind: terminal.KEY_PRESS }, nothing.view_of(), jobs, cancel) }
+    act
+}
+
+test "the list fits terminals of any size, in both languages" {
+    let l = live()
+    for (w, h) in [(120u16, 40u16), (80, 24), (70, 28), (50, 12), (40, 10)] {
+        let text = screen(mut l, w, h)
+        assert text.contains("vein") && text.contains("Drain")
+        for line in text.split("\n") { assert drain.term.width(line) <= w.to_u64() }
+    }
+    assert screen(mut l, 30, 8).contains("bigger")
+    l.s.scanning = true
+    assert screen(mut l, 80, 24).contains("To clean")
+    l.s.scanning = false
+    l.s.view.results = .None
+    assert screen(mut l, 80, 24).contains("See what takes up space")
+    l.s.scanning = true
+    assert screen(mut l, 80, 24).contains("cancel")
+    l = live()
+    l.s.view.settings.lang = .Spanish
+    assert screen(mut l, 100, 30).contains("se pueden limpiar")
+}
+
+test "keys select, review and never delete with a single one" {
+    let l = live()
+    let jobs = std.sync.Channel.unbounded<drain.work.Job>()
+    let cancel = std.sync.Atomic.new(0u32)
+    // Everything but the cursor, then the whole first project.
+    let _ = keys(mut l, [' '], jobs, cancel)
+    assert l.s.picked.len() > 0
+    let _ = keys(mut l, ['c'], jobs, cancel)
+    assert l.s.busy == .Planning
+    assert jobs.try_recv() is .Ok(job) && job is .PlanMove { .. }
+    let item = drain.engine.Item { id: "h1", kind: .CargoIncremental, tool: "Rust", project: "vein", short: "x", path: drain.os.native("C:/dev/vein/x"), bytes: 300 * MB, blocked: "" }
+    let _ = l.s.take(.Planned { plan: drain.engine.Plan { id: "p", kind: .Purge, items: [item], bytes: 300 * MB, count: 1 } })
+    assert l.s.screen == .Review && screen(mut l, 100, 30).contains("I understand")
+    // Enter alone does nothing until somebody says they understand.
+    let _ = keys(mut l, [terminal.KEY_ENTER], jobs, cancel)
+    assert l.s.busy == .No && jobs.len() == 0 && !l.note.is_empty()
+    let _ = keys(mut l, [' ', terminal.KEY_ENTER], jobs, cancel)
+    assert l.s.busy == .Purging
+    assert jobs.try_recv() is .Ok(run) && run is .Run { .. }
+    assert screen(mut l, 100, 30).contains("Freeing space")
+    // Closing now waits for the folder in progress.
+    assert keys(mut l, ['q'], jobs, cancel) is .Redraw
+    assert l.ending && cancel.load(.Relaxed) == 1
+    jobs.release()
+}
+
+test "a folder can be written, and the filters go around" {
+    let l = live()
+    let jobs = std.sync.Channel.unbounded<drain.work.Job>()
+    let cancel = std.sync.Atomic.new(0u32)
+    let _ = keys(mut l, [','], jobs, cancel)
+    assert l.s.screen == .Settings && screen(mut l, 80, 24).contains("Settings")
+    let _ = keys(mut l, [terminal.KEY_DOWN, terminal.KEY_DOWN, terminal.KEY_ENTER, '"', 'D', ':', 'q', terminal.KEY_BACKSPACE, '/', 'w', '"'], jobs, cancel)
+    assert screen(mut l, 80, 24).contains("D:/w")
+    let _ = keys(mut l, [terminal.KEY_ENTER], jobs, cancel)
+    assert jobs.try_recv() is .Ok(job) && job is .AddRoot { path, .. } && path == drain.os.native("D:/w")
+    let _ = keys(mut l, [terminal.KEY_ESCAPE, 't'], jobs, cancel)
+    assert l.s.screen == .Home && !l.s.tool.is_empty()
+    let first = l.s.tool.clone()
+    for _ in 0..l.s.tools().len() { let _ = keys(mut l, ['t'], jobs, cancel) }
+    assert l.s.tool.is_empty() && !first.is_empty()
+    let _ = keys(mut l, ['d'], jobs, cancel)
+    assert l.s.drive == "C:"
+    let _ = keys(mut l, ['d', 'd'], jobs, cancel)
+    assert l.s.drive.is_empty()
+    assert keys(mut l, ['q'], jobs, cancel) is .Quit
+    jobs.release()
+}
+
+test "long names are cut in the middle and columns keep their width" {
+    assert drain.term.cut("storefront", 7) == "sto…ont" && drain.term.cut("abc", 3) == "abc" && drain.term.cut("abc", 1) == "…"
+    assert drain.term.left("ñandú", 8) == "ñandú   " && drain.term.right("9 MB", 6) == "  9 MB"
+    for n in 1..30u64 { assert drain.term.width(drain.term.left("ñandú · 日本語のプロジェクト", n)) == n }
+    for line in drain.term.mark(28, 14) { assert line.len() == 28 }
+    let none = drain.term.Paint {}
+    assert none.ink("a", .Hot, true) == "a"
+}

@@ -25,7 +25,7 @@ priv fn held() -> drain.store.Held {
 }
 
 /// Made-up engine: three categories, two drives, a protected row and one in quarantine.
-priv fn view() -> drain.engine.View {
+pub fn view() -> drain.engine.View {
     let rows: Vec<drain.engine.Row> = [
         row("a", entry("vein", drain.os.native("C:/dev/vein/target/debug/incremental"), .CargoIncremental, 900 * MB), 200 * MB.to_i64())
         row("b", entry("vein", drain.os.native("C:/dev/vein/target/debug"), .CargoOutput, 1_500 * MB), 0)
@@ -44,7 +44,7 @@ priv fn view() -> drain.engine.View {
     }
 }
 
-priv fn ready() -> drain.app.State {
+pub fn ready() -> drain.app.State {
     let s = drain.app.State { now: 3_700_000 }
     let _ = s.take(.View { view: view() })
     s
