@@ -1,11 +1,12 @@
 #!/bin/sh
-# Builds out/Drain.app and dist/drain-VERSION-macos-arm64.zip. Usage: tools/pack_macos.sh PROGRAM
+# Builds out/Drain.app and dist/drain-VERSION-macos-arm64.zip. Usage: tools/pack_macos.sh PROGRAM TERMINAL_PROGRAM
 set -eu
 version=$(sed -n 's/^ *version: "\(.*\)"/\1/p' package.blood | head -1)
 app=out/Drain.app
 rm -rf "$app" out/drain.iconset
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" out/drain.iconset dist
 cp "$1" "$app/Contents/MacOS/drain"
+cp "$2" "$app/Contents/MacOS/drain-cli"
 for n in 16 32 128 256; do
     cp "brand/png/color/drain-$n.png" "out/drain.iconset/icon_${n}x$n.png"
 done
@@ -33,6 +34,7 @@ cat > "$app/Contents/Info.plist" <<EOF
 </plist>
 EOF
 # Apple Silicon only runs signed programs. This signature names nobody.
+codesign --force --sign - "$app/Contents/MacOS/drain-cli"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 ditto -c -k --keepParent "$app" "dist/drain-$version-macos-arm64.zip"

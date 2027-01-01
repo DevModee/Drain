@@ -54,12 +54,15 @@ jobs:
           BLOOD_CPU: generic
         run: |
           blood build drain.main -o out/drain
-          tools/pack_linux.sh out/drain "$WGPU_LIB"
+          blood build drain.cli.main -o out/drain-cli
+          tools/pack_linux.sh out/drain out/drain-cli "$WGPU_LIB"
       - name: Use it from a tray
         run: |
           mkdir shots
           tools/demo.sh "$RUNNER_TEMP/demo"
           xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- python3 tools/tray_check.py out/drain "$RUNNER_TEMP/demo" shots
+      - name: Use it from a script
+        run: python3 tools/cli_check.py out/drain-cli "$RUNNER_TEMP/demo"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
@@ -95,7 +98,8 @@ jobs:
       - name: Build
         run: |
           blood build drain.main -o out/drain
-          tools/pack_macos.sh out/drain
+          blood build drain.cli.main -o out/drain-cli
+          tools/pack_macos.sh out/drain out/drain-cli
       - name: Open the panel and take a picture of it
         run: |
           mkdir shots
@@ -112,6 +116,8 @@ jobs:
           cat shots/app.log shots/trace.txt
           kill -0 $pid
           kill $pid
+      - name: Use it from a script
+        run: python3 tools/cli_check.py out/Drain.app/Contents/MacOS/drain-cli "$RUNNER_TEMP/demo"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
