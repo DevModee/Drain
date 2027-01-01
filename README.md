@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-Drain is a tray app for Windows, macOS and Linux that finds the build caches and dependencies your projects left on every drive, and lets you pick what to clean.
+Drain finds the build caches and dependencies your projects left on every drive, and lets you pick what to clean. It runs on Windows, macOS and Linux, from the tray or from a [terminal](#in-a-terminal).
 
 [![Written in Blood](https://img.shields.io/badge/Written_in-Blood-a31d32?style=flat-square)](src/main.blood)
 
@@ -46,6 +46,26 @@ Everything else is only measured: executables, build outputs, Python environment
 
 A folder named `build` or `cache` proves nothing on its own. Drain looks for the project next to it and shows that evidence. A folder is blocked when it holds a file the tool does not create, something tracked by Git, a link where the tool makes none, or changes from the last ten minutes.
 
+Once a week at most, Drain tells you how much is sitting in projects you have not touched for 30 days, if it is over 1 GB. It only tells you. You can turn that off in Settings.
+
+## In a terminal
+
+`drain-cli` is the same Drain without the window. Run it alone for the screen below, or give it a command.
+
+<p align="center">
+  <img src="docs/img/terminal.png" width="720" alt="Drain in a terminal: the logo in ASCII, 3.7 GB that can be cleaned and a list of projects, three of them selected">
+</p>
+
+```
+drain-cli scan                  look for what can be cleaned
+drain-cli list --old            projects nobody touched for 30 days
+drain-cli clean storefront      move it to quarantine
+drain-cli restore storefront    put it back
+drain-cli free --all            delete what is in quarantine for good
+```
+
+Add `--json` to any command to use it from a script or an agent. `clean` and `free` ask first, and do nothing without `--yes` when nobody can answer. The [guide](docs/GUIDE.md#in-a-terminal) has the rest.
+
 ## Cleaning can be undone
 
 Cleaning moves the folders to a quarantine on the same drive. From there you either restore them or delete them for good to free the space, which asks for its own confirmation. Restoring works after a restart and never overwrites a folder that came back. Drain never empties the quarantine for you.
@@ -61,12 +81,15 @@ Download it from [Releases](https://github.com/DevModee/Drain/releases/latest) o
 | System | File | How to open it |
 | --- | --- | --- |
 | Windows 11 x64 | `drain.exe` | Open it. There is no installer. |
+| Windows 11 x64, terminal | `drain-cli.exe` | Run it from a terminal. It does not need `drain.exe`. |
 | macOS 15 or later, Apple Silicon | `drain-*-macos-arm64.zip` | Unzip it and move Drain to Applications. |
 | Linux x86_64 | `drain-*-linux-x86_64.tar.gz` | Unpack it and run `./install.sh`, or `./drain` in place. |
 
 Linux needs glibc 2.38 or later (Ubuntu 24.04, Fedora 39), a Vulkan driver and a tray. KDE has one, and GNOME uses the AppIndicator extension that Ubuntu includes. Without a tray, open Drain again to show the panel.
 
-The macOS and Linux builds are experimental. Every push builds them, runs the tests and opens the panel on a [clean machine](.github/workflows/ci.yml), but nobody has used them daily yet. None of the downloads is signed with a paid certificate, so Windows and macOS warn you the first time.
+The macOS and Linux downloads include `drain-cli`. The [guide](docs/GUIDE.md#in-a-terminal) says where it is.
+
+The macOS and Linux builds are experimental. Every push builds them, runs the tests, opens the panel and uses the terminal version on a [clean machine](.github/workflows/ci.yml), but nobody has used them daily yet. None of the downloads is signed with a paid certificate, so Windows and macOS warn you the first time.
 
 Drain makes no network requests. The interface is in English, with Spanish in Settings.
 
@@ -83,7 +106,7 @@ The made-up profile takes about 10 GB. `-Scale 0.1` makes it a tenth of that. On
 
 | | Result | Target |
 | --- | --- | --- |
-| Executable | 3.05 MB | under 10 MB |
+| Executable | 3.15 MB (2.56 MB the terminal one) | under 10 MB |
 | Memory in the tray, panel never opened | 1.8 MB (7.0 MB committed) | under 15 MB |
 | Memory in the tray, after using the panel | 1.2 MB (15.6 MB committed) | under 15 MB |
 | Idle CPU, before and after using the panel | 0.00 % and 0.00 % | under 0.1 % |
@@ -96,7 +119,7 @@ The made-up profile takes about 10 GB. `-Scale 0.1` makes it a tenth of that. On
 
 The panel stays ready for 30 seconds after it closes and uses 82 MB while open or ready. Then the window and its graphics memory are released.
 
-Measured on 31 December 2026 with the release build of 0.3.0 and Blood 0.0.28. Ryzen 5 5600G (12 threads), 16 GB, integrated Radeon with driver 31.0.21925.1001, Windows 11 build 26200, SATA SSD.
+Measured on 31 December 2026 with the release build of 0.3.0 and Blood 0.0.28, except the size, which is from 0.4.1. Ryzen 5 5600G (12 threads), 16 GB, integrated Radeon with driver 31.0.21925.1001, Windows 11 build 26200, SATA SSD.
 
 - Memory is the private working set after 60 seconds of rest. Drain hands unused pages back to Windows when the panel closes, so the private committed figure is listed too.
 - Idle CPU is process time over 60 seconds, divided by all 12 threads.
@@ -115,7 +138,7 @@ blood build drain.bench.main -o build/drain-bench.exe
 
 ## How it is built
 
-The rules, the scanner, the quarantine, the stored state and the interface are Blood, and the window uses Blood's own `ui` package. The entry point is [src/main.blood](src/main.blood).
+The rules, the scanner, the quarantine, the stored state and the interface are Blood, and the window uses Blood's own `ui` package. The entry point is [src/main.blood](src/main.blood). The terminal version starts at [src/cli.blood](src/cli.blood), draws with Blood's `tui` package and shares everything else.
 
 Two native files are linked into the same executable, because some system calls need callbacks or structures that are simpler to handle there:
 
@@ -135,9 +158,10 @@ blood check
 blood lint
 blood test
 blood build drain.main -o dist-release/drain.exe
+blood build drain.cli.main -o dist-release/drain-cli.exe
 ```
 
-On Windows, `tools/release.ps1` runs all of them and writes the version and SHA-256 files. Its executable runs on any Windows 11 PC: it sets `BLOOD_CPU=generic`, since Blood targets AVX2 by default, and links in the Visual C++ runtime. A plain `blood build` needs both on the PC that runs it.
+On Windows, `tools/release.ps1` runs all of them and writes the version and SHA-256 files. Its executable runs on any Windows 11 PC: it sets `BLOOD_CPU=generic`, since Blood targets AVX2 by default, and links in the Visual C++ runtime. A plain `blood build` needs both on the PC that runs it. It also marks `drain-cli.exe` as a console program. Without that step, Windows runs it with no terminal.
 
 The [workflow](.github/workflows/ci.yml) has the packages and commands for macOS and Linux. There, `tools/pack_macos.sh` and `tools/pack_linux.sh` make the downloads.
 

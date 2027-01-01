@@ -7,6 +7,7 @@ Drain runs on Windows 11 x64, macOS 15 or later on Apple Silicon, and Linux x86_
 - Windows: copy `drain.exe` to a folder where it can stay, and open it.
 - macOS: move Drain to Applications and open it. It lives in the menu bar.
 - Linux: run `./install.sh` and open Drain from the application menu.
+- Without the tray app: see [In a terminal](#in-a-terminal).
 
 The first time it looks for projects on every local drive and measures them. That can take a few minutes, so you can close the panel: Drain stays in the tray and tells you when it is done.
 
@@ -23,7 +24,7 @@ To use Drain in Spanish, open Settings and choose Español.
 
 ## Choose what to clean
 
-**To clean** lists what can be removed, grouped by project. Nothing starts selected. "Untouched for 30+ days" selects only the projects you have left alone for a month. Clicking a drive or a type narrows the list, and clicking a project shows its parts, the evidence and the exact path.
+**To clean** lists what can be removed, grouped by project. Nothing starts selected. "Untouched for 30+ days" selects only the projects you have left alone for a month: no change in the project or its first level of folders, in its build files, and no Git activity. Clicking a drive or a type narrows the list, and clicking a project shows its parts, the evidence and the exact path.
 
 | Tool | What Drain offers |
 | --- | --- |
@@ -47,6 +48,8 @@ Everything else is only measured and shows up in **All**: executables, build out
 
 A folder is also blocked when Drain finds a file the tool does not create, something tracked by Git, a link where the tool makes none, or changes from the last ten minutes. The detail says which one it was.
 
+**Old projects.** When the projects you left for 30 days add up to more than 1 GB, a notice tells you how much they use, once a week at most. It never cleans anything. To turn it off, use "Tell me about old projects" in Settings.
+
 **Grew** compares two complete scans of the same folders, so it needs a second scan.
 
 ## Clean and free
@@ -61,6 +64,62 @@ You can stop after the first step and decide days later from the quarantine at t
 Both steps go on if you close the panel. The tray icon says how much is left and a notice tells you when it ends. **Stop** finishes the current folder and leaves the others as they were.
 
 After cleaning, the next build takes longer. Reinstall the dependencies of a project before using it again.
+
+## In a terminal
+
+`drain-cli` does the same without the tray app.
+
+- Windows: download `drain-cli.exe`. Run `.\drain-cli` from its folder, or add that folder to your `PATH`.
+- macOS: it is inside the app. To call it from anywhere: `sudo ln -s /Applications/Drain.app/Contents/MacOS/drain-cli /usr/local/bin/drain-cli`.
+- Linux: `install.sh` leaves it in `~/.local/bin`.
+
+Without a command it opens a screen with the list. Arrows move, space selects, enter opens a project, `o` selects the old ones, `c` cleans, `h` shows the quarantine, `?` lists every key and `q` closes. Cleaning shows a review first, and deleting for good asks you to press space and then enter.
+
+| Command | What it does |
+| --- | --- |
+| `scan` | Look for what can be cleaned |
+| `status` | Summary of the last scan |
+| `list [WHAT]` | What can be cleaned, largest first. `--all` adds what is only measured |
+| `clean WHAT` | Move it to quarantine |
+| `held` | What is in quarantine |
+| `restore WHAT` | Put it back. `--aside` restores next to the folder that took its place |
+| `free WHAT` | Delete it from quarantine for good |
+
+WHAT is a project, a folder or an ID from the list. You can also use `--all` or `--tool Rust` for one kind. `list` and `clean` take `--old` too, for projects untouched for 30 days. `clean --all` leaves models out, and so does `--old`.
+
+**Scripts and agents.** With `--json` the answer is JSON, always in English, with sizes in bytes and dates in milliseconds since 1970. This is `list --json`, cut to one folder:
+
+```json
+{
+  "version": "0.4.1",
+  "scanned_at": 1798846799000,
+  "partial": false,
+  "cleanable_bytes": 3693084672,
+  "old_projects_bytes": 792723456,
+  "old_projects": 3,
+  "quarantine_bytes": 0,
+  "freed_bytes": 0,
+  "drives": [{ "name": "E:", "free_bytes": 112528207872, "total_bytes": 255983177728 }],
+  "items": [
+    {
+      "id": "12-38f58ab2b227a2784f34b593",
+      "project": "atlas",
+      "tool": "Rust",
+      "what": "Incremental cache",
+      "category": "builds",
+      "path": "E:\\Dev\\atlas\\target\\debug\\incremental",
+      "bytes": 576716800,
+      "last_used_at": 1798844719923,
+      "cleanable": true,
+      "note": ""
+    }
+  ]
+}
+```
+
+`clean` and `free` never run in a script without `--yes`. Without it, they print what they would do and end with code 3. The other codes are 0 when it is done, 1 when something failed, 2 for a command it does not understand and 4 when another Drain is working.
+
+The tray app and the terminal share the list, the settings and the quarantine. While one moves or deletes folders, the other waits a couple of seconds and then tells you to try again.
 
 ## Folders
 
