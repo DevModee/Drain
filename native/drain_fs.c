@@ -20,6 +20,8 @@ NTSYSAPI NTSTATUS NTAPI NtSetInformationFile(HANDLE, PIO_STATUS_BLOCK, PVOID, UL
 #define FILE_OPEN_REPARSE_POINT 0x00200000
 #endif
 #define RENAME_INFORMATION 10u
+// Same bit as in the Unix bridge.
+#define ATTR_SYMLINK 0x10000u
 #define MAX_PATH_UNITS 32768u
 
 static int32_t last(void) {
@@ -130,14 +132,23 @@ void drain_fs_close(uint64_t h) {
 
 static int64_t join(DWORD high, DWORD low) { return (int64_t)(((uint64_t)high << 32) | low); }
 
+// A junction or a symbolic link is one more entry of its folder, not a folder to go into.
+static DWORD attributes(DWORD raw, DWORD tag) {
+    bool link = (raw & FILE_ATTRIBUTE_REPARSE_POINT) && (tag == IO_REPARSE_TAG_SYMLINK || tag == IO_REPARSE_TAG_MOUNT_POINT);
+    raw &= ~ATTR_SYMLINK;
+    return link ? (raw & ~(DWORD)FILE_ATTRIBUTE_DIRECTORY) | ATTR_SYMLINK : raw;
+}
+
 // volume, id, created, modified, size, allocated, links, attributes.
 int32_t drain_fs_info(uint64_t handle, int64_t *out, size_t n) {
     if (n < 8) return ERROR_INVALID_PARAMETER;
     HANDLE h = (HANDLE)(uintptr_t)handle;
     BY_HANDLE_FILE_INFORMATION raw;
     FILE_STANDARD_INFO standard;
+    FILE_ATTRIBUTE_TAG_INFO tag = {0};
     if (!GetFileInformationByHandle(h, &raw)) return last();
     if (!GetFileInformationByHandleEx(h, FileStandardInfo, &standard, sizeof standard)) return last();
+    if ((raw.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && !GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof tag)) return last();
     out[0] = raw.dwVolumeSerialNumber;
     out[1] = join(raw.nFileIndexHigh, raw.nFileIndexLow);
     out[2] = join(raw.ftCreationTime.dwHighDateTime, raw.ftCreationTime.dwLowDateTime);
@@ -145,7 +156,7 @@ int32_t drain_fs_info(uint64_t handle, int64_t *out, size_t n) {
     out[4] = join(raw.nFileSizeHigh, raw.nFileSizeLow);
     out[5] = standard.AllocationSize.QuadPart;
     out[6] = raw.nNumberOfLinks;
-    out[7] = raw.dwFileAttributes;
+    out[7] = attributes(raw.dwFileAttributes, tag.ReparseTag);
     return 0;
 }
 
@@ -184,7 +195,8 @@ int32_t drain_fs_list(uint64_t handle, uint32_t restart, uint8_t *out, size_t ca
                 got = WideCharToMultiByte(CP_UTF8, 0, e->FileName, (int)n, (char *)out + at + 48, (int)(n * 3), NULL, NULL);
             }
             uint32_t size = (uint32_t)((48 + (size_t)got + 7) & ~(size_t)7);
-            uint32_t head[2] = { size, e->FileAttributes }, tail[2] = { (uint32_t)got, bad };
+            // In a listing, the tag of a link comes where the size of the extended attributes goes.
+            uint32_t head[2] = { size, attributes(e->FileAttributes, e->EaSize) }, tail[2] = { (uint32_t)got, bad };
             int64_t body[4] = { e->EndOfFile.QuadPart, e->AllocationSize.QuadPart, e->LastWriteTime.QuadPart, e->FileId.QuadPart };
             memcpy(out + at, head, 8);
             memcpy(out + at + 8, body, 32);

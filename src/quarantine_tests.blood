@@ -412,9 +412,8 @@ test "node_modules that is not offered or is stopped" {
         for x in v.rows {
             if x.e.kind != .NodeModules { continue }
             seen += 1
-            // Outside Windows it is one more file of the folder: the next test follows it to the end.
-            if x.e.project == "enlace" && !(std.os.target() is .Windows) { continue }
-            if x.e.project == "enlace" { assert !x.e.movable && x.e.blocked.contains("links"); continue }
+            // The link is one more file of the folder: the next test follows it to the end.
+            if x.e.project == "enlace" { assert x.e.movable; continue }
             if x.e.project == "suelta" { assert !x.e.movable && x.e.blocked.contains("lockfile"); continue }
             assert x.e.movable
             if x.e.project == "cambia" { drain.fixture.file(drain.os.native("$r/dev/cambia/node_modules/left-pad/nuevo.js"), 9_000)? }
@@ -426,19 +425,20 @@ test "node_modules that is not offered or is stopped" {
     }
 }
 
-test "deleting node_modules removes its symbolic links and nothing behind them" {
-    if std.os.target() is .Windows { return }
+test "deleting node_modules removes its links and nothing behind them" {
     provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
         let t = std.r#test.TempDir.with_prefix("drain")?
         defer std.r#test.TempDir.close_quiet(move t)
         let r = drain.fixture.root(t)?
-        let at = "$r/dev/sitio"
+        let windows = std.os.target() is .Windows
+        let at = drain.os.native("$r/dev/sitio")
         drain.fixture.next(at)?
-        drain.fixture.cargo("$r/testigo", 50_000)?
-        std.sys.Fs.make_dir_all("$at/node_modules/.bin")?
-        assert drain.fixture.link("$at/node_modules/.bin/pad", "../left-pad/index.js")
-        assert drain.fixture.link("$at/node_modules/local", "$r/testigo") && drain.fixture.link("$at/node_modules/.bin/roto", "$r/nada")
-        let before = drain.fixture.snapshot("$r/testigo")?
+        drain.fixture.cargo(drain.os.native("$r/testigo"), 50_000)?
+        std.sys.Fs.make_dir_all(drain.os.native("$at/node_modules/.bin"))?
+        // A junction only leads to folders.
+        if !windows { assert drain.fixture.link("$at/node_modules/.bin/pad", "../left-pad/index.js") }
+        assert drain.fixture.link(drain.os.native("$at/node_modules/local"), drain.os.native("$r/testigo")) && drain.fixture.link(drain.os.native("$at/node_modules/.bin/roto"), drain.os.native("$r/nada"))
+        let before = drain.fixture.snapshot(drain.os.native("$r/testigo"))?
         let g = drain.fixture.engine(r)?
         let p = g.plan_move([drain.fixture.row(g, .NodeModules)], drain.fixture.now())?
         assert p.count == 1
@@ -446,14 +446,15 @@ test "deleting node_modules removes its symbolic links and nothing behind them" 
         assert done.done.len() == 1
         // Restored, the links still lead to the same place.
         assert g.restore(done.done[0].id, false)? is .Done { .. }
-        assert std.sys.Fs.read("$at/node_modules/.bin/pad")?.len() == 50_000 && std.sys.Fs.exists("$at/node_modules/local/Cargo.toml")?
+        assert windows || std.sys.Fs.read("$at/node_modules/.bin/pad")?.len() == 50_000
+        assert std.sys.Fs.exists(drain.os.native("$at/node_modules/local/Cargo.toml"))?
         drain.fixture.measure(mut g, 1000)?
         let q = g.plan_move([drain.fixture.row(g, .NodeModules)], drain.fixture.now())?
         let out = g.run_move(q.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?
         let purge = g.plan_purge([out.done[0].id.clone()], drain.fixture.now())?
         let freed = g.run_purge(purge.id, drain.fixture.now(), drain.fixture.go(), std.sync.Atomic.new(0u64), { _ => () })?
         assert freed.done.len() == 1 && drain.fixture.slots(r) == 0
-        assert drain.os.gone("$at/node_modules") && drain.fixture.snapshot("$r/testigo")? == before
+        assert drain.os.gone(drain.os.native("$at/node_modules")) && drain.fixture.snapshot(drain.os.native("$r/testigo"))? == before
     }
 }
 

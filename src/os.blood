@@ -56,7 +56,7 @@ priv fn Access.kind(a: Access) -> u32 {
 
 const DIR: i64 = 0x10
 const REPARSE: i64 = 0x400
-/// Unix symbolic link. `REPARSE` comes with it.
+/// Symbolic link or Windows junction. `REPARSE` comes with it, and `DIR` never does.
 const SYMLINK: i64 = 0x10000
 
 @derive(Copy, Eq, Show)
@@ -89,7 +89,7 @@ pub struct Item {
 pub fn Item.is_dir(i: Item) -> bool { (i.attrs & DIR) != 0 }
 /// Anything that leads somewhere else, or that is neither a file nor a folder.
 pub fn Item.is_link(i: Item) -> bool { (i.attrs & REPARSE) != 0 }
-/// Only on macOS and Linux. It can be deleted without touching what it points to.
+/// A link that can be deleted without touching what it points to.
 pub fn Item.is_symlink(i: Item) -> bool { (i.attrs & SYMLINK) != 0 }
 
 /// FILETIME (100 ns since 1601) to Unix milliseconds.
