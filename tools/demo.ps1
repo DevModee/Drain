@@ -1,7 +1,7 @@
 ﻿# Creates a made-up profile with projects, agents and caches to try Drain without touching anything real.
 # Usage: .\tools\demo.ps1 -Root D:\drain-demo
 #       .\drain.exe --data D:\drain-demo\data --home D:\drain-demo\home
-# The space is really allocated on the disk: with -Scale 1 it takes about 8 GB.
+# The space is really allocated on the disk: with -Scale 1 it takes about 10 GB.
 param(
     [Parameter(Mandatory)][string]$Root,
     [double]$Scale = 1,
@@ -101,4 +101,16 @@ foreach ($p in 'claude', 'codex') {
 }
 New-Sample "$profileDir\AppData\Local\npm-cache\_cacache\content-v2\sha512\ab\packages" (340 * $MB)
 New-Sample "$profileDir\AppData\Local\pip\Cache\http-v2\packages" (75 * $MB)
+# What each tool shares between projects, and two local models.
+New-Sample "$profileDir\.gradle\caches\modules-2\files-2.1\library.jar" (260 * $MB)
+foreach ($v in '8.14.3', '9.2.1') { New-Sample "$profileDir\.gradle\wrapper\dists\gradle-$v-bin\10utluxaxniiv4wxiphsi49nj\gradle-$v\lib\gradle.jar" (140 * $MB) }
+foreach ($v in 1248, 1260) {
+    New-Sample "$profileDir\AppData\Local\ms-playwright\chromium-$v\INSTALLATION_COMPLETE" 0
+    New-Sample "$profileDir\AppData\Local\ms-playwright\chromium-$v\chrome-win64\chrome.dll" (230 * $MB)
+}
+New-Sample "$profileDir\.cache\huggingface\hub\models--demo--small-writer\blobs\weights" (720 * $MB)
+New-Sample "$profileDir\.ollama\models\blobs\sha256-aa" (540 * $MB)
+$tag = "$profileDir\.ollama\models\manifests\registry.ollama.ai\library\sample\8b"
+New-Item -ItemType Directory -Force (Split-Path $tag) | Out-Null
+[IO.File]::WriteAllText($tag, '{"layers":[{"digest":"sha256:aa"}]}')
 Write-Output "Ready in $Root"

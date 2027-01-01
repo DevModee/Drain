@@ -48,6 +48,11 @@ cargo "$dev/relay" 60 18
 next "$dev/storefront" 50 14
 next "$dev/city map" 20 9
 sample "$dev/photos/build/summer.jpg" 3
+# What the tools share between projects.
+sample "$root/home/.gradle/caches/modules-2/files-2.1/library.jar" 25
+sample "$root/home/.cache/huggingface/hub/models--demo--small-writer/blobs/weights" 60
+mkdir -p "$root/home/.cache/huggingface/hub/models--demo--small-writer/snapshots/1"
+ln -s ../../blobs/weights "$root/home/.cache/huggingface/hub/models--demo--small-writer/snapshots/1/model"
 # What was written a few minutes ago is not offered.
 find "$root/home" -exec touch -h -t 202611140930 {} +
 echo "Ready in $root"
