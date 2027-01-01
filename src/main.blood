@@ -57,65 +57,10 @@ priv fn options() -> Options needs { std.sys.Env } {
     o
 }
 
-priv fn env(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
-
-priv fn config(o: Options) -> drain.engine.Config needs { std.sys.Env } {
-    let c = if std.os.target() is .Windows { windows() } else { unix(env("HOME")) }
-    if !o.home.is_empty() {
-        // A separate profile to try things: the folders of the account are not looked at.
-        let data = move c.data
-        c = if std.os.target() is .Windows {
-            drain.engine.Config { data, home: o.home.clone(), local: drain.os.native("${o.home}/AppData/Local"), roaming: drain.os.native("${o.home}/AppData/Roaming"), system: c.system.clone() }
-        } else { unix(o.home) }
-        c.drives = false
-    }
-    if !o.data.is_empty() { c.data = o.data.clone() }
-    c
-}
-
-priv fn windows() -> drain.engine.Config needs { std.sys.Env } {
-    let system: Vec<str> = []
-    for name in ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"] {
-        let path = env(name)
-        if !path.is_empty() { system.push(path) }
-    }
-    let local = env("LOCALAPPDATA")
-    drain.engine.Config { data: drain.os.join(local, "Drain"), home: env("USERPROFILE"), local, roaming: env("APPDATA"), system, moved: moved() }
-}
-
-/// Only the variables each tool documents for its cache. No settings file is read.
-priv fn moved() -> Vec<drain.engine.Moved> needs { std.sys.Env } {
-    let out: Vec<drain.engine.Moved> = []
-    let vars: [(str, drain.rules.RootKind, str); 12] = [
-        ("CARGO_HOME", .Cargo, ""), ("GRADLE_USER_HOME", .Gradle, ""), ("NUGET_PACKAGES", .Nuget, ""), ("GOMODCACHE", .Go, ""), ("GOCACHE", .GoBuild, "")
-        ("UV_CACHE_DIR", .Uv, ""), ("PLAYWRIGHT_BROWSERS_PATH", .Playwright, ""), ("PIP_CACHE_DIR", .Pip, ""), ("npm_config_cache", .Npm, "")
-        ("HF_HOME", .HuggingFace, "hub"), ("HF_HUB_CACHE", .HuggingFace, ""), ("OLLAMA_MODELS", .Ollama, "")
-    ]
-    for (name, kind, inside) in vars {
-        let path = env(name)
-        if !path.is_empty() { out.push(drain.engine.Moved { kind, path: if inside.is_empty() { path } else { drain.os.join(path, inside) } }) }
-    }
-    // GOPATH can be a list: the modules go in the first one.
-    let go = env("GOPATH").split(if std.os.target() is .Windows { ";" } else { ":" })
-    if !go[0].is_empty() { out.push(drain.engine.Moved { kind: .Go, path: drain.os.join(go[0], drain.os.native("pkg/mod")) }) }
-    out
-}
-
-priv fn unix(home: str) -> drain.engine.Config needs { std.sys.Env } {
-    let mac = std.os.target() is .MacOs
-    // The folders the desktop names count only for the account itself.
-    let own = home == env("HOME")
-    let data = if mac { "$home/Library/Application Support/Drain" } else if own && env("XDG_DATA_HOME").starts_with("/") { "${env("XDG_DATA_HOME")}/drain" } else { "$home/.local/share/drain" }
-    let cache = if mac { "$home/Library/Caches" } else if own && env("XDG_CACHE_HOME").starts_with("/") { env("XDG_CACHE_HOME") } else { "$home/.cache" }
-    let system: Vec<str> = []
-    for path in ["/bin", "/sbin", "/usr", "/lib", "/lib64", "/etc", "/boot", "/proc", "/sys", "/dev", "/run/systemd", "/System", "/Library", "/Applications"] { system.push(path.clone()) }
-    drain.engine.Config { data, home: home.clone(), local: cache, system, moved: if own { moved() } else { [] } }
-}
-
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, drain.shell.Win, drain.os.Files, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.shell.Win, drain.work.Tray, drain.os.Files, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
         let o = options()
-        let c = config(o)
+        let c = drain.setup.config(o.data, o.home)
         if !drain.os.is_absolute(c.data) || c.data.starts_with("\\") { return 2 }
         // Each data folder has its own instance.
         let key = if o.data.is_empty() { "app" } else { drain.os.sha(std.text.lower(o.data))[0..12].clone() }
@@ -160,6 +105,7 @@ priv fn Live.show(mut l: Live) needs { drain.shell.Win } {
     if !l.warm && l.s.screen is .Settings | .About | .Held { l.s.screen = .Home; l.s.tools_open = false }
     if !l.warm { drain.shell.all_cores() }
     l.warm = true
+    if !l.s.loading { l.s.todo.push(.Ask(.Refresh)) }
 }
 
 priv fn tip(s: drain.app.State) -> str {

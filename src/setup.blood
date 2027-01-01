@@ -1,0 +1,58 @@
+/// Where the data goes and which folders belong to the account. The tray and the terminal share it.
+namespace drain.setup
+
+pub fn env(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
+
+/// `data` and `home` replace the usual folders. Empty: those of the account.
+pub fn config(data: str, home: str) -> drain.engine.Config needs { std.sys.Env } {
+    let c = if std.os.target() is .Windows { windows() } else { unix(env("HOME")) }
+    if !home.is_empty() {
+        // A separate profile to try things: the folders of the account are not looked at.
+        let usual = move c.data
+        c = if std.os.target() is .Windows {
+            drain.engine.Config { data: usual, home: home.clone(), local: drain.os.native("$home/AppData/Local"), roaming: drain.os.native("$home/AppData/Roaming"), system: c.system.clone() }
+        } else { unix(home) }
+        c.drives = false
+    }
+    if !data.is_empty() { c.data = data.clone() }
+    c
+}
+
+priv fn windows() -> drain.engine.Config needs { std.sys.Env } {
+    let system: Vec<str> = []
+    for name in ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"] {
+        let path = env(name)
+        if !path.is_empty() { system.push(path) }
+    }
+    let local = env("LOCALAPPDATA")
+    drain.engine.Config { data: drain.os.join(local, "Drain"), home: env("USERPROFILE"), local, roaming: env("APPDATA"), system, moved: moved() }
+}
+
+/// Only the variables each tool documents for its cache. No settings file is read.
+priv fn moved() -> Vec<drain.engine.Moved> needs { std.sys.Env } {
+    let out: Vec<drain.engine.Moved> = []
+    let vars: [(str, drain.rules.RootKind, str); 12] = [
+        ("CARGO_HOME", .Cargo, ""), ("GRADLE_USER_HOME", .Gradle, ""), ("NUGET_PACKAGES", .Nuget, ""), ("GOMODCACHE", .Go, ""), ("GOCACHE", .GoBuild, "")
+        ("UV_CACHE_DIR", .Uv, ""), ("PLAYWRIGHT_BROWSERS_PATH", .Playwright, ""), ("PIP_CACHE_DIR", .Pip, ""), ("npm_config_cache", .Npm, "")
+        ("HF_HOME", .HuggingFace, "hub"), ("HF_HUB_CACHE", .HuggingFace, ""), ("OLLAMA_MODELS", .Ollama, "")
+    ]
+    for (name, kind, inside) in vars {
+        let path = env(name)
+        if !path.is_empty() { out.push(drain.engine.Moved { kind, path: if inside.is_empty() { path } else { drain.os.join(path, inside) } }) }
+    }
+    // GOPATH can be a list: the modules go in the first one.
+    let go = env("GOPATH").split(if std.os.target() is .Windows { ";" } else { ":" })
+    if !go[0].is_empty() { out.push(drain.engine.Moved { kind: .Go, path: drain.os.join(go[0], drain.os.native("pkg/mod")) }) }
+    out
+}
+
+priv fn unix(home: str) -> drain.engine.Config needs { std.sys.Env } {
+    let mac = std.os.target() is .MacOs
+    // The folders the desktop names count only for the account itself.
+    let own = home == env("HOME")
+    let data = if mac { "$home/Library/Application Support/Drain" } else if own && env("XDG_DATA_HOME").starts_with("/") { "${env("XDG_DATA_HOME")}/drain" } else { "$home/.local/share/drain" }
+    let cache = if mac { "$home/Library/Caches" } else if own && env("XDG_CACHE_HOME").starts_with("/") { env("XDG_CACHE_HOME") } else { "$home/.cache" }
+    let system: Vec<str> = []
+    for path in ["/bin", "/sbin", "/usr", "/lib", "/lib64", "/etc", "/boot", "/proc", "/sys", "/dev", "/run/systemd", "/System", "/Library", "/Applications"] { system.push(path.clone()) }
+    drain.engine.Config { data, home: home.clone(), local: cache, system, moved: if own { moved() } else { [] } }
+}
