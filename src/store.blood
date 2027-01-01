@@ -6,7 +6,11 @@ pub const VERSION: u64 = 1
 const DAY_MS: i64 = 86_400_000
 const KEEP_MS: i64 = 30 * DAY_MS
 
-pub struct Problem { pub why: str }
+pub struct Problem {
+    pub why: str
+    /// Another Drain is using the data right now.
+    pub busy: bool = false
+}
 
 @derive(Copy, Eq, Show, std.Json)
 pub enum Compare { Previous, Day, Week }
@@ -15,6 +19,8 @@ pub enum Compare { Previous, Day, Week }
 pub struct Settings {
     pub lang: drain.lang.Lang = .English
     pub notices: bool = false
+    /// Tell about the projects nobody touches.
+    pub old: bool = true
     pub threshold_gb: u64 = 5
     pub daily: bool = false
     pub paused: bool = false
@@ -56,6 +62,7 @@ pub struct State {
     /// Bytes that were really freed. Only a purge increases it.
     pub freed: u64 = 0
     pub last_notice: i64 = 0
+    pub last_old: i64 = 0
     /// Newest first.
     pub scans: Vec<ScanRow> = []
 }

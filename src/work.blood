@@ -1,9 +1,24 @@
-/// A single thread owns the engine. It takes requests, answers with events and wakes the window.
+/// A single thread owns the engine. It takes requests, answers with events and wakes the screen.
 /// Between requests it stays blocked: it polls nothing on its own.
 namespace drain.work
 
+/// How the screen learns there is news. The tray and the terminal wait in different ways.
+pub shareable service Bell {
+    fn ring()
+    /// The work ended and its memory is not needed for now.
+    fn rest()
+}
+
+pub layer Tray: Bell needs { drain.shell.Win } {
+    fn ring() { drain.shell.wake() }
+    fn rest() { drain.shell.trim() }
+}
+
 pub enum Job {
+    /// The screen is in sight again: another Drain may have changed something.
     Refresh
+    /// See whether there are old projects worth a notice.
+    Old
     Scan
     AddRoot { path: str, kind: drain.rules.RootKind }
     RemoveRoot { id: u64 }
@@ -41,49 +56,88 @@ pub enum Event {
 const RETRY_MS: i64 = 3_600_000
 /// One progress report now and then: the screen gains nothing from more.
 const STEP_NS: u64 = 120_000_000
+/// How many times it asks for the data before saying that another Drain has it.
+const PATIENCE: u64 = 8
+const NAP_MS: i64 = 250
 
 priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
 
-priv fn tell(out: std.sync.Channel<Event>, move e: Event) needs { drain.shell.Win } {
-    if out.send(move e) is .Ok(_) { drain.shell.wake() }
+priv fn tell(out: std.sync.Channel<Event>, move e: Event) needs { Bell } {
+    if out.send(move e) is .Ok(_) { Bell.ring() }
 }
 
-pub fn run(config: drain.engine.Config, jobs: std.sync.Channel<Job>, out: std.sync.Channel<Event>, cancel: std.sync.Atomic<u32>, tally: std.sync.Atomic<u64>) needs { drain.os.Files, drain.shell.Win, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
-    let g = drain.engine.open(config) catch { drain.store.Problem { why } => { tell(out, .Broken { why }); return } }
+pub fn run(config: drain.engine.Config, jobs: std.sync.Channel<Job>, out: std.sync.Channel<Event>, cancel: std.sync.Atomic<u32>, tally: std.sync.Atomic<u64>) needs { drain.os.Files, Bell, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let .Some(g) = open(config, out, cancel) else { return }
     tell(out, .View { view: g.view() })
-    // After an automatic scan that could not finish, it waits before repeating.
+    // After an automatic job that could not finish, it waits before repeating.
     let not_before: i64 = 0
     while true {
         let now = now_ms()
-        let due: Option<i64> = if g.next_scan_in(now) is .Some(left) { .Some(std.num.max(left, not_before - now)) } else { .None }
+        let (wait, next) = plan(g, now)
+        let due: Option<i64> = if wait is .Some(left) { .Some(std.num.max(left, not_before - now)) } else { .None }
         let auto = false
-        let got = wait_job(jobs, due, mut auto)
-        let .Some(job) = move got else { return }
+        let .Some(job) = wait_job(jobs, due, next, mut auto) else { return }
         if auto { not_before = now_ms() + RETRY_MS }
-        serve(mut g, move job, out, cancel, tally) catch { drain.store.Problem { why } => { if !auto { tell(out, .Refused { why }) } } }
+        if job is .Refresh && !g.behind() { continue }
+        let scan = job is .Scan
+        let quiet = auto || job is .Refresh
+        try {
+            let turn = enter(mut g, if quiet { 1 } else { PATIENCE }, cancel)?
+            defer drain.os.close(turn)
+            serve(mut g, move job, out, cancel, tally)?
+        } catch { drain.store.Problem { why, busy } => {
+            if scan && busy && !auto { tell(out, .Scanned { done: false }) }
+            if !quiet { tell(out, .Refused { why }) }
+        } }
         tell(out, .View { view: g.view() })
     }
 }
 
-/// Waits for a request. `.None` if the application closed. Once the time is up, the daily scan is due.
-priv fn wait_job(jobs: std.sync.Channel<Job>, due: Option<i64>, mut auto: bool) -> Option<Job> {
+/// Another Drain can be halfway through a long job: it waits for its turn.
+priv fn open(config: drain.engine.Config, out: std.sync.Channel<Event>, cancel: std.sync.Atomic<u32>) -> Option<drain.engine.Engine> needs { drain.os.Files, Bell, std.sys.Fs, std.sys.Clock } {
+    while cancel.load(.Relaxed) == 0 {
+        try { return .Some(drain.engine.open(config)?) } catch { drain.store.Problem { why, busy } => { if !busy { tell(out, .Broken { why }); return .None } } }
+        std.sys.Clock.sleep(std.time.millis(NAP_MS))
+    }
+    .None
+}
+
+/// Takes the data, asking again a few times.
+priv fn enter(mut g: drain.engine.Engine, tries: u64, cancel: std.sync.Atomic<u32>) -> drain.os.Handle needs { drain.os.Files, std.sys.Fs, std.sys.Clock } fails { drain.store.Problem } {
+    for i in 1..tries {
+        try { return g.enter()? } catch { drain.store.Problem { why, busy } => { if !busy || cancel.load(.Relaxed) != 0 { fail drain.store.Problem { why, busy } } } }
+        std.sys.Clock.sleep(std.time.millis(NAP_MS * std.num.min(i, 2).to_i64()))
+    }
+    g.enter()?
+}
+
+/// The next thing it has to do without being asked, and in how long.
+priv fn plan(g: drain.engine.Engine, now: i64) -> (Option<i64>, Job) {
+    let scan = g.next_scan_in(now)
+    let old = g.next_old_in(now)
+    if old is .Some(o) { if scan is .Some(s) && s <= o { (scan, .Scan) } else { (old, .Old) } } else { (scan, .Scan) }
+}
+
+/// Waits for a request. `.None` if the application closed. Once the time is up, `next` is due.
+priv fn wait_job(jobs: std.sync.Channel<Job>, due: Option<i64>, next: Job, mut auto: bool) -> Option<Job> {
     let .Some(ms) = due else { return try { Option.Some(jobs.recv()?) } catch { std.sync.ChannelClosed { .. } => .None } }
     let got = jobs.recv_timeout(ms.to_u64() * 1_000_000)
     match got {
         .Ok(j) => .Some(j.clone())
-        .Err(.Timeout) => { auto = true; .Some(.Scan) }
+        .Err(.Timeout) => { auto = true; .Some(next.clone()) }
         .Err(.Closed) => .None
     }
 }
 
-priv fn pace(out: std.sync.Channel<Event>, mut last: u64, at: drain.engine.Step) needs { drain.shell.Win, std.sys.Clock } {
+priv fn pace(out: std.sync.Channel<Event>, mut last: u64, at: drain.engine.Step) needs { Bell, std.sys.Clock } {
     let t = std.sys.Clock.now()
     if t - last > STEP_NS || at.done == 0 { last = t; tell(out, .Step { at: at.clone() }) }
 }
 
-priv fn serve(mut g: drain.engine.Engine, move job: Job, out: std.sync.Channel<Event>, cancel: std.sync.Atomic<u32>, tally: std.sync.Atomic<u64>) needs { drain.os.Files, drain.shell.Win, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { drain.store.Problem } {
+priv fn serve(mut g: drain.engine.Engine, move job: Job, out: std.sync.Channel<Event>, cancel: std.sync.Atomic<u32>, tally: std.sync.Atomic<u64>) needs { drain.os.Files, Bell, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { drain.store.Problem } {
     match move job {
         .Refresh => {}
+        .Old => { let text = g.old_notice(now_ms())?; if !text.is_empty() { tell(out, .Notice { text }) } }
         .Scan => {
             tell(out, .Started)
             let last: u64 = 0
@@ -100,7 +154,7 @@ priv fn serve(mut g: drain.engine.Engine, move job: Job, out: std.sync.Channel<E
                 if !text.is_empty() { tell(out, .Notice { text }) }
             }
             // The memory of the walk is not needed until the next one.
-            drain.shell.trim()
+            Bell.rest()
         }
         .AddRoot { path, kind } => g.add_root(path, kind)?
         .RemoveRoot { id } => g.remove_root(id)?

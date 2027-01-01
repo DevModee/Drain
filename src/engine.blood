@@ -4,6 +4,10 @@ namespace drain.engine
 
 const PLAN_MS: i64 = 600_000
 const DAY_MS: i64 = 86_400_000
+/// Without signs of life for this long, a project counts as old.
+pub const OLD_DAYS: i64 = 30
+/// The notice about old projects comes back after this long, if they are still there.
+const OLD_EVERY_MS: i64 = 7 * DAY_MS
 const GB: f64 = 1073741824.0
 
 pub struct Config {
@@ -16,6 +20,8 @@ pub struct Config {
     pub volume_base: str = ""
     /// Time without writes required before moving a cache.
     pub quiet_ms: i64 = 600_000
+    /// Old projects that take less than this are not worth a notice.
+    pub old_bytes: u64 = 1_073_741_824
     /// Where the variables of each tool say its cache is.
     pub moved: Vec<Moved> = []
     /// Look for projects on every local drive, besides `home`.
@@ -112,6 +118,8 @@ pub struct Engine {
     pub fault: drain.quarantine.Fault = .None
     priv plan: Option<Pending> = .None
     priv notice: str = ""
+    /// Count of jobs done on the data, by this Drain or another one.
+    priv turn: u64 = 0
 }
 
 priv fn no(why: str) fails { drain.store.Problem } { fail drain.store.Problem { why: why.clone() } }
@@ -129,6 +137,7 @@ priv fn random_id() -> str needs { std.sys.Random } fails { drain.store.Problem 
     std.enc.hex_32(std.crypto.sha256(b))[0..32].clone()
 }
 
+/// Opens the data and settles what a sudden close left halfway.
 pub fn open(config: Config) -> Engine needs { drain.os.Files, std.sys.Fs } fails { drain.store.Problem } {
     let c = config.clone()
     if drain.os.gone(c.data) {
@@ -136,11 +145,63 @@ pub fn open(config: Config) -> Engine needs { drain.os.Files, std.sys.Fs } fails
         drain.os.make_dir(c.data, true) catch { f => { fail drain.store.Problem { why: "Could not create the data folder (${f.text()})." } } }
     }
     c.data = real_path(c.data, .Look) catch { f => { fail drain.store.Problem { why: "Could not open the data folder (${f.text()})." } } }
+    let h = lock(c.data)?
+    defer drain.os.close(h)
     let (store, notice) = drain.store.open(c.data)?
     let pending = drain.quarantine.recover(mut store)
     if pending > 0 && notice.is_empty() { notice = "Drain closed in the middle of an operation. The quarantine was checked and is up to date." }
-    Engine { config: move c, store: move store, notice }
+    let g = Engine { config: move c, store: move store, notice }
+    g.turn = g.turns()
+    g
 }
+
+/// Opens the data only to read it, also while another Drain works. `.None` if there is none yet.
+pub fn peek(config: Config) -> Option<Engine> needs { drain.os.Files, std.sys.Fs } fails { drain.store.Problem } {
+    let c = config.clone()
+    if drain.os.gone(drain.os.join(c.data, "state.json")) { return .None }
+    c.data = real_path(c.data, .Look) catch { f => { fail drain.store.Problem { why: "Could not open the data folder (${f.text()})." } } }
+    let (store, notice) = drain.store.open(c.data)?
+    .Some(Engine { config: move c, store: move store, notice })
+}
+
+// The tray and the terminal can be open at once over the same data
+
+/// Only one Drain touches the data at a time. The system drops the lock if the program dies.
+priv fn lock(dir: str) -> drain.os.Handle needs { drain.os.Files, std.sys.Fs } fails { drain.store.Problem } {
+    let path = drain.os.join(dir, "lock")
+    if drain.os.gone(path) { std.sys.write_text(path, "") catch { std.sys.IoError { .. } => { fail drain.store.Problem { why: "Could not prepare the data folder." } } } }
+    let got = drain.os.try_lock(path) catch { f => { fail drain.store.Problem { why: "Could not prepare the data folder (${f.text()})." } } }
+    let .Some(h) = got else { fail drain.store.Problem { why: "Another Drain is working right now. Try again when it finishes.", busy: true } }
+    h
+}
+
+priv fn Engine.turns(g: Engine) -> u64 needs { std.sys.Fs } {
+    try { std.num.parse_u64(std.sys.Fs.read_text(drain.os.join(g.config.data, "turn"))?)? } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.Overflow { .. } => 0 }
+}
+
+/// Takes the data for one job. If another Drain changed it in the meantime, it is read again.
+/// The handle gives it back with `drain.os.close`.
+pub fn Engine.enter(mut g: Engine) -> drain.os.Handle needs { drain.os.Files, std.sys.Fs } fails { drain.store.Problem } {
+    let h = lock(g.config.data)?
+    g.sync() catch { drain.store.Problem { why, busy } => { drain.os.close(h); fail drain.store.Problem { why, busy } } }
+    h
+}
+
+priv fn Engine.sync(mut g: Engine) needs { drain.os.Files, std.sys.Fs } fails { drain.store.Problem } {
+    let now = g.turns()
+    if now != g.turn {
+        let (store, notice) = drain.store.open(g.config.data)?
+        g.store = move store
+        // What was under review may no longer be there.
+        g.plan = .None
+        if !notice.is_empty() { g.notice = notice }
+    }
+    g.turn = now + 1
+    drain.os.save(drain.os.join(g.config.data, "turn"), "${g.turn}") catch { f => { fail drain.store.Problem { why: "Could not save to the data folder (${f.text()})." } } }
+}
+
+/// Another Drain left something new.
+pub fn Engine.behind(g: Engine) -> bool needs { std.sys.Fs } { g.turns() != g.turn }
 
 priv fn real_path(path: str, access: drain.os.Access) -> str needs { drain.os.Files } fails { drain.os.Fail } {
     let h = drain.os.open(path, access)?
@@ -625,6 +686,44 @@ pub fn Engine.growth_notice(mut g: Engine, now: i64) -> str needs { drain.os.Fil
     g.store.state.last_notice = now
     g.store.save()?
     "${s.lang.t("Grew", "Creció")} ${drain.text.size(s.lang, d.bytes.to_u64())}.$top"
+}
+
+/// Size and amount of the projects with something to clean that nobody touched in `OLD_DAYS`.
+pub fn old_projects(r: Results, now: i64) -> (u64, u64) {
+    let last: Map<str, i64> = Map.new()
+    for row in r.rows { if !row.e.home.is_empty() { last.insert(row.e.home.clone(), std.num.max(last.lookup(row.e.home) ?? 0, row.e.used())) } }
+    let bytes: u64 = 0
+    let found: Set<str> = Set.new()
+    for row in r.rows {
+        if !row.e.movable || row.e.home.is_empty() || now - (last.lookup(row.e.home) ?? now) <= OLD_DAYS * DAY_MS { continue }
+        bytes += row.e.allocated
+        let _ = found.insert(row.e.home.clone())
+    }
+    (bytes, found.len())
+}
+
+/// Text of the notice about old projects, once a week at most. It never selects or cleans anything.
+pub fn Engine.old_notice(mut g: Engine, now: i64) -> str needs { drain.os.Files, std.sys.Fs } fails { drain.store.Problem } {
+    if g.next_old_in(now) is .Some(left) && left == 0 {} else { return "" }
+    // The day of the first scan there is already enough to read.
+    let first = g.store.state.last_old == 0
+    g.store.state.last_old = if first { now - OLD_EVERY_MS + DAY_MS } else { now }
+    g.store.save()?
+    if first { return "" }
+    let .Some(r) = g.results() else { return "" }
+    // An old scan says little about what is there today.
+    if now - r.scan.finished > OLD_EVERY_MS { return "" }
+    let (bytes, n) = old_projects(r, now)
+    if bytes < g.config.old_bytes { return "" }
+    let l = g.store.state.settings.lang
+    l.t("${drain.text.size(l, bytes)} in ${drain.text.plural(l, n, "project", "projects")} you have not touched for $OLD_DAYS days. Nothing was deleted: open Drain if you want to clean it.", "Tenés ${drain.text.size(l, bytes)} en ${drain.text.plural(l, n, "proyecto", "proyectos")} que no tocás hace $OLD_DAYS días. No se borró nada: abrí Drain si querés limpiarlos.")
+}
+
+/// Milliseconds until old projects are worth a look, or `.None` if nobody wants to know.
+pub fn Engine.next_old_in(g: Engine, now: i64) -> Option<i64> {
+    let s = g.store.state
+    if !s.settings.old || s.scans.is_empty() { return .None }
+    .Some(std.num.max(s.last_old + OLD_EVERY_MS - now, 0))
 }
 
 /// Milliseconds until the next daily scan, or `.None` if it does not apply.
