@@ -18,6 +18,7 @@ pub shareable extern service Files {
     priv fn mkdir(path: [u8], exclusive: u32) -> i32 = "drain_fs_mkdir"
     priv fn rmdir(path: [u8]) -> i32 = "drain_fs_rmdir"
     priv fn save(path: [u8], data: [u8]) -> i32 = "drain_fs_save"
+    priv fn colors(fd: i32) -> i32 = "drain_fs_colors"
 }
 
 /// Windows error code. The Unix bridge translates its own to these.
@@ -289,3 +290,6 @@ pub fn parent(path: str) -> Option<str> {
 }
 
 pub fn sha(text: str) -> str { std.enc.hex_32(std.crypto.sha256(text)) }
+
+/// Whether the terminal behind descriptor 1 or 2 takes color codes.
+pub fn colors(fd: i32) -> bool needs { Files } { Files.colors(fd) == 1 }

@@ -363,3 +363,10 @@ int32_t drain_fs_save(const uint8_t *path, size_t len, const uint8_t *data, size
     free(w);
     return code;
 }
+
+// Older consoles print color codes as text until they are asked not to. `fd` is 1 or 2.
+int32_t drain_fs_colors(int32_t fd) {
+    HANDLE h = GetStdHandle(fd == 2 ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE);
+    DWORD mode = 0;
+    return GetConsoleMode(h, &mode) && SetConsoleMode(h, mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+}

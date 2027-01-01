@@ -550,3 +550,9 @@ int32_t drain_fs_save(const uint8_t *path, size_t len, const uint8_t *data, size
     if (dir >= 0) { (void)fsync(dir); close(dir); }
     return 0;
 }
+
+// Terminals here need no permission for colors.
+int32_t drain_fs_colors(int32_t fd) {
+    (void)fd;
+    return 1;
+}
