@@ -2,13 +2,33 @@
 namespace drain.rules
 
 @derive(Copy, Eq, Ord, Show, Hash, std.Json)
-pub enum Category { Builds, Agents, Deps }
+pub enum Category { Builds, Agents, Deps, Models }
 
 @derive(Copy, Eq, Show, std.Json)
 pub enum Safety { Regenerable, Review, Protected }
 
 @derive(Copy, Eq, Show, std.Json)
-pub enum RootKind { Folder, T3, Claude, Codex, Npm, Pnpm, Pip }
+pub enum RootKind {
+    Folder
+    T3
+    Claude
+    Codex
+    Npm
+    Pnpm
+    Pip
+    Cargo
+    Gradle
+    Nuget
+    Go
+    GoBuild
+    Uv
+    Playwright
+    Xcode
+    Pods
+    HuggingFace
+    Ollama
+    LmStudio
+}
 
 @derive(Copy, Eq, Ord, Show, Hash, std.Json)
 pub enum Kind {
@@ -41,6 +61,22 @@ pub enum Kind {
     AgentSessions
     AgentOther
     WorktreeCopy
+    CargoSources
+    CargoCrates
+    CargoGit
+    GradleShared
+    GradleDist
+    NugetPackages
+    GoModules
+    GoBuild
+    UvCache
+    Browser
+    XcodeData
+    PodsCache
+    HfModel
+    OllamaModel
+    OllamaOther
+    LmModel
 }
 
 @derive(Copy)
@@ -82,12 +118,28 @@ pub fn Kind.facts(k: Kind) -> Facts {
         .NpmContent => facts(.Deps, .Regenerable, "npm", "Downloaded packages", "npm downloads them again. Shared by all your projects.", "The next installs will take longer. Needs a connection.")
         .NpmCache => facts(.Deps, .Review, "npm", "Rest of the npm cache", "May include tools you ran with npx.", "The next installs will download again.")
         .PnpmStore => facts(.Deps, .Review, "pnpm", "pnpm store", "Your projects link to files in here. The size may be shared.", "The next installs will download again.")
-        .PipCache => facts(.Deps, .Review, "pip", "pip cache", "Shared by all your environments.", "The next installs will download again.")
+        .PipCache => facts(.Deps, .Regenerable, "pip", "pip cache", "pip downloads it again. Shared by all your environments.", "The next installs will take longer. Needs a connection.")
         .AgentCache => facts(.Agents, .Review, "", "Caches and temporary files", "The agent may be using them.", "The agent creates them again if it needs them.")
         .AgentLogs => facts(.Agents, .Review, "", "Logs", "Useful to look into past failures.", "The details of past runs would be lost.")
         .AgentSessions => facts(.Agents, .Protected, "", "Sessions and history", "Your conversations. Drain only measures the size.", "They cannot be recreated.")
         .AgentOther => facts(.Agents, .Protected, "", "Rest of the profile", "Includes settings, credentials or databases.", "It cannot be recreated.")
         .WorktreeCopy => facts(.Agents, .Protected, "", "Working copy of a branch", "May have changes not committed to Git.", "You could lose work.")
+        .CargoSources => facts(.Deps, .Regenerable, "Rust", "Unpacked crates", "Cargo unpacks them again. Shared by all your projects.", "The next build will take a bit longer.")
+        .CargoCrates => facts(.Deps, .Regenerable, "Rust", "Downloaded crates", "Cargo downloads them again. Shared by all your projects.", "The next build will take longer. Needs a connection.")
+        .CargoGit => facts(.Deps, .Review, "Rust", "Dependencies from Git", "Cargo downloads them again only if their repository still exists.", "The next build will take longer. Needs a connection.")
+        .GradleShared => facts(.Deps, .Regenerable, "Gradle", "Downloaded dependencies", "Gradle downloads them again. Shared by all your projects.", "The next build will take longer. Needs a connection.")
+        .GradleDist => facts(.Deps, .Regenerable, "Gradle", "Gradle version", "A project that asks for this version downloads it again.", "The next build of those projects needs a connection.")
+        .NugetPackages => facts(.Deps, .Regenerable, "NuGet", "Downloaded packages", "NuGet downloads them again. Shared by all your projects.", "You would have to restore again. Needs a connection.")
+        .GoModules => facts(.Deps, .Regenerable, "Go", "Downloaded modules", "Go downloads them again. Shared by all your projects.", "The next build will take longer. Needs a connection.")
+        .GoBuild => facts(.Builds, .Regenerable, "Go", "Build cache", "Go creates it again. Your executables stay in place.", "The next build will take longer.")
+        .UvCache => facts(.Deps, .Regenerable, "uv", "uv cache", "uv downloads it again. Your environments may share files with it, so it can free less than it shows.", "The next installs will take longer. Needs a connection.")
+        .Browser => facts(.Deps, .Regenerable, "Playwright", "Test browser", "Playwright installs it again. Each version of Playwright uses its own.", "The tests that use this version fail until you run playwright install.")
+        .XcodeData => facts(.Builds, .Regenerable, "Xcode", "Derived data", "Xcode creates it again: builds, index and downloaded packages.", "The next build starts from scratch.")
+        .PodsCache => facts(.Deps, .Regenerable, "CocoaPods", "Downloaded pods", "CocoaPods downloads them again. Shared by all your projects.", "The next pod install will take longer. Needs a connection.")
+        .HfModel => facts(.Models, .Regenerable, "Hugging Face", "Downloaded model", "It is downloaded again when a program asks for it, as long as it is still published.", "You would have to download it again.")
+        .OllamaModel => facts(.Models, .Review, "Ollama", "Ollama model", "Models share files, so it has to be removed from Ollama: ollama rm and its name.", "You would have to download it again.")
+        .OllamaOther => facts(.Models, .Review, "Ollama", "Files without a model", "Unfinished downloads or leftovers. Ollama clears them when it starts.", "An unfinished download would start over.")
+        .LmModel => facts(.Models, .Review, "LM Studio", "LM Studio model", "You may have copied it here by hand. Remove it from My Models in LM Studio.", "You would have to download it again.")
     }
 }
 
@@ -99,7 +151,11 @@ priv fn Kind.strict(k: Kind) -> bool { k is .CargoIncremental | .NextWebpack }
 
 /// They can hold hundreds of thousands of files: they are checked with the listings of each folder,
 /// only when somebody selects them.
-pub fn Kind.bulky(k: Kind) -> bool { k is .CargoDeps | .CargoBuild | .NextTurbopack | .GradleWork | .GradleCache | .DotnetObj | .NodeModules | .NpmContent }
+pub fn Kind.bulky(k: Kind) -> bool { k is .CargoDeps | .CargoBuild | .NextTurbopack | .GradleWork | .GradleCache | .DotnetObj | .NodeModules | .NpmContent
+    | .PipCache | .CargoSources | .CargoCrates | .GradleShared | .GradleDist | .NugetPackages | .GoModules | .GoBuild | .UvCache | .Browser | .XcodeData | .PodsCache | .HfModel }
+
+/// The folder on the list is the cache itself, so there is nothing of somebody else around it.
+pub fn Kind.whole(k: Kind) -> bool { k is .PipCache | .NugetPackages | .GoModules | .GoBuild | .UvCache }
 
 pub fn RootKind.label(k: RootKind) -> view str {
     match k {
@@ -110,6 +166,17 @@ pub fn RootKind.label(k: RootKind) -> view str {
         .Npm => "npm"
         .Pnpm => "pnpm"
         .Pip => "pip"
+        .Cargo => "Cargo"
+        .Gradle => "Gradle"
+        .Nuget => "NuGet"
+        .Go | .GoBuild => "Go"
+        .Uv => "uv"
+        .Playwright => "Playwright"
+        .Xcode => "Xcode"
+        .Pods => "CocoaPods"
+        .HuggingFace => "Hugging Face"
+        .Ollama => "Ollama"
+        .LmStudio => "LM Studio"
     }
 }
 
@@ -120,7 +187,8 @@ pub fn one_of(name: str, list: [view str]) -> bool {
 
 /// Are the names inside enough to accept the folder as that origin?
 pub fn RootKind.looks_right(k: RootKind, names: Vec<str>) -> bool {
-    if k is .Folder | .T3 { return true }
+    // The rest are told apart by the structure inside each folder.
+    if k is .Folder | .T3 | .Nuget | .Xcode | .LmStudio { return true }
     for raw in names {
         let n = std.text.lower(raw)
         let ok = match k {
@@ -129,6 +197,15 @@ pub fn RootKind.looks_right(k: RootKind, names: Vec<str>) -> bool {
             .Npm => n == "_cacache"
             .Pnpm => version_dir(n)
             .Pip => one_of(n, ["http", "http-v2", "wheels", "selfcheck"])
+            .Cargo => n == "registry"
+            .Gradle => one_of(n, ["caches", "wrapper"])
+            .Go => n == "cache"
+            .GoBuild => one_of(n, ["00", "trim.txt"])
+            .Uv => uv_bucket(n)
+            .Playwright => browser_dir(n)
+            .Pods => n == "pods"
+            .HuggingFace => hub_repo(n) is .Some(_)
+            .Ollama => one_of(n, ["blobs", "manifests"])
             _ => false
         }
         if ok { return true }
@@ -143,6 +220,34 @@ priv fn digits(s: str) -> bool {
 }
 
 priv fn version_dir(name: str) -> bool { name.starts_with("v") && digits(name[1..]) }
+
+/// `archive-v0`, `wheels-v5`: uv numbers the format of each part.
+priv fn uv_bucket(name: str) -> bool {
+    let at = name.find("-v") ?? 0
+    at > 0 && lower_alnum(name[0..at].clone()) && digits(name[at + 2..])
+}
+
+/// `chromium-1248`, `chromium_headless_shell-1248`. Profiles with sessions also live next to them,
+/// like `mcp-chrome-1a2b3c`, and do not have that shape.
+pub fn browser_dir(name: str) -> bool {
+    let at = name.find("-") ?? 0
+    if at == 0 || !digits(name[at + 1..]) { return false }
+    for i in 0..at { let c = name.byte(i); if !((c >= 'a' && c <= 'z') || c == '_') { return false } }
+    true
+}
+
+/// `models--org--name` of the Hugging Face cache, as `org/name`.
+pub fn hub_repo(name: str) -> Option<str> {
+    for kind in ["models--", "datasets--", "spaces--"] { if name.starts_with(kind) && name.len() > kind.len() { return .Some(name[kind.len()..].clone().replace("--", "/")) } }
+    .None
+}
+
+/// `Name-` and the 28 letters Xcode makes from the path of the project.
+pub fn derived_name(name: str) -> Option<str> {
+    if name.len() < 30 || name.byte(name.len() - 29) != '-' { return .None }
+    for i in name.len() - 28..name.len() { if name.byte(i) < 'a' || name.byte(i) > 'z' { return .None } }
+    .Some(name[0..name.len() - 29].clone())
+}
 
 /// What each direct folder or file of an agent profile is. The unknown stays protected.
 pub fn agent_child(kind: RootKind, name: str) -> Kind {
@@ -228,9 +333,10 @@ priv fn compiled(name: str) -> bool {
     has_end(name, [".d", ".rlib", ".rmeta", ".exe", ".pdb", ".dll", ".lib", ".exp", ".o", ".obj", ".so", ".a", ".dylib", ".wasm", ".dwo", ".dwp", ".ll", ".s", ".bc", ".ilk", ".def"]) || crate_dir(name)
 }
 
-/// npm puts its commands in `.bin` as symbolic links, and pnpm links every package. Deleting the link
+/// npm puts its commands in `.bin` as symbolic links, and pnpm links every package. Deleting a link
 /// leaves what it points to alone.
-pub fn Kind.allows_symlinks(k: Kind) -> bool { k is .NodeModules }
+/// uv, Hugging Face and the browsers also link between their own files.
+pub fn Kind.allows_symlinks(k: Kind) -> bool { k is .NodeModules | .UvCache | .HfModel | .Browser | .XcodeData }
 
 /// Letters, digits and separators, like the names of Cargo packages.
 priv fn package_dir(name: str) -> bool {
@@ -259,13 +365,54 @@ priv fn dotnet_obj(parts: Vec<str>, dir: bool) -> bool {
         || has_end(first, [".nuget.g.props", ".nuget.g.targets", ".nuget.dgspec.json"])
 }
 
+/// `index.crates.io-1949cf8c6b5b557f`: the registry and the hash of its address.
+priv fn registry_dir(name: str) -> bool {
+    let at = name.len()
+    while at > 0 && name.byte(at - 1) != '-' { at -= 1 }
+    at > 1 && name.len() - at == 16 && lower_alnum(name[at..])
+}
+
+/// `gradle-8.14.3-bin`, as the wrapper names each version.
+pub fn gradle_dist(name: str) -> bool { name.starts_with("gradle-") && has_end(name, ["-bin", "-all", "-src"]) }
+
+priv fn gradle_shared(first: str, dir: bool) -> bool {
+    if !dir { return one_of(first, ["CACHEDIR.TAG", "user-id.txt", "user-id.txt.lock"]) }
+    if digits(first[0..1]) || one_of(first, [".tmp", "keyrings", "notifications", "kotlin-dsl"]) { return true }
+    for start in ["modules-", "jars-", "transforms-", "files-", "build-cache-", "journal-"] { if first.starts_with(start) && digits(first[start.len()..]) { return true } }
+    false
+}
+
+priv fn hex(s: str) -> bool {
+    for i in 0..s.len() { let c = s.byte(i); if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false } }
+    !s.is_empty()
+}
+
+/// A folder per byte of the hash, with the action and the data of each step. `fuzz` keeps cases that
+/// `go clean -cache` leaves alone, so it is not part of it.
+priv fn go_build(parts: Vec<str>, dir: bool) -> bool {
+    if parts.len() == 1 { return if dir { parts[0].len() == 2 && hex(parts[0]) } else { one_of(parts[0], ["README", "trim.txt", "testexpire.txt", "log.txt"]) } }
+    let name = strip_end(strip_end(parts[1], "-a"), "-d")
+    if parts[0].len() != 2 || name.len() + 2 != parts[1].len() || !hex(name.to_owned()) { return false }
+    // A tool run with `go run` is kept as a folder with the program inside.
+    parts.len() == 2 || (parts.len() == 3 && !dir)
+}
+
+/// Downloads in `cache` and modules unpacked as `host/path@version`.
+priv fn go_modules(parts: Vec<str>, dir: bool) -> bool {
+    if parts[0] == "cache" { return dir || parts.len() > 1 }
+    for p in parts { if (p.find("@") ?? 0) > 0 { return dir || parts.len() > 1 } }
+    // What is above the version are only folders.
+    dir && parts[0].contains(".")
+}
+
 /// Is this item one of those the tool creates in that place?
 /// `rel` is the path relative to the candidate folder.
 pub fn expected(kind: Kind, rel: str, dir: bool) -> bool {
     let parts = rel.split(drain.os.sep())
     let last = parts[parts.len() - 1].clone()
-    // A repository inside is somebody's work.
-    if last == ".git" { return false }
+    // A repository inside is somebody's work, except the ones Xcode clones to build.
+    // uv leaves an empty file with that name so Git does not look further up.
+    if last == ".git" && !(kind == .XcodeData && parts[0] == "SourcePackages") && !(kind == .UvCache && !dir && parts.len() == 2 && parts[0].starts_with("sdists-v")) { return false }
     // Finder leaves it in any folder somebody opened.
     if last == ".DS_Store" && !dir { return true }
     match kind {
@@ -278,6 +425,20 @@ pub fn expected(kind: Kind, rel: str, dir: bool) -> bool {
         .DotnetObj => dotnet_obj(parts, dir)
         .NodeModules => parts.len() > 1 || dir || last.starts_with(".")
         .NpmContent => one_of(parts[0].clone(), ["content-v2", "index-v5", "tmp"])
+        .PipCache => one_of(parts[0].clone(), ["http", "http-v2", "wheels", "selfcheck", "CACHEDIR.TAG"])
+        .CargoSources => if parts.len() == 1 { dir && registry_dir(last) } else { registry_dir(parts[0]) && (dir || parts.len() > 2) }
+        .CargoCrates => if parts.len() == 1 { dir && registry_dir(last) } else { registry_dir(parts[0]) && parts.len() == 2 && !dir && last.ends_with(".crate") }
+        .GradleShared => parts.len() > 1 || gradle_shared(last, dir)
+        .GradleDist => if parts.len() == 1 { dir && lower_alnum(last) } else { lower_alnum(parts[0]) && parts[1].starts_with("gradle-") }
+        // Each version is checked with `only_nuget`.
+        .NugetPackages => parts.len() > 2 || (dir && package_dir(last.replace(".", "-").replace("+", "-")))
+        .GoModules => go_modules(parts, dir)
+        .GoBuild => go_build(parts, dir)
+        .UvCache => if parts.len() == 1 { if dir { uv_bucket(last) || last.starts_with(".tmp") } else { one_of(last, ["CACHEDIR.TAG", ".gitignore", ".lock"]) } } else { true }
+        .Browser => parts.len() > 1 || dir || one_of(last, ["INSTALLATION_COMPLETE", "DEPENDENCIES_VALIDATED", "protocol.json", "pw_run.sh"]) || last.starts_with("COPYING") || last.starts_with("ffmpeg-") || has_end(last, [".exe", ".dll", ".pdb", ".so", ".dylib"])
+        .XcodeData => parts.len() > 1 || dir || one_of(last, ["info.plist", "scm.plist"])
+        .PodsCache => parts.len() > 1 || (dir && one_of(last, ["Release", "External", "Specs"])) || last == "VERSION"
+        .HfModel => parts.len() > 1 || (dir && one_of(last, ["blobs", "refs", "snapshots", ".no_exist"]))
         .CargoIncremental => {
             if parts.len() == 1 { dir && crate_dir(last) }
             else if parts.len() == 2 { if dir { session_parts(last, 4) } else { last.ends_with(".lock") && session_parts(strip_end(last, ".lock").to_owned(), 3) } }
@@ -310,5 +471,18 @@ pub fn only_packages(dirs: Vec<str>, files: (u64) -> Option<str>) -> bool {
         }
     }
     for d in dirs { if package_of(d) is .Some(p) && !known.contains(p) { return false } }
+    true
+}
+
+/// Every `package/version` has the file NuGet writes when it finishes installing it.
+pub fn only_nuget(dirs: Vec<str>, files: (u64) -> Option<str>) -> bool {
+    let known: Set<str> = Set.new()
+    let i: u64 = 0
+    while files(i) is .Some(rel) {
+        i += 1
+        let parts = rel.split(drain.os.sep())
+        if parts.len() == 3 && (parts[2] == ".nupkg.metadata" || parts[2].ends_with(".nupkg.sha512")) { let _ = known.insert(drain.os.join(parts[0], parts[1])) }
+    }
+    for d in dirs { if d.split(drain.os.sep()).len() == 2 && !known.contains(d) { return false } }
     true
 }

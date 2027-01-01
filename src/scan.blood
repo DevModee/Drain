@@ -3,7 +3,7 @@
 namespace drain.scan
 
 /// Changing it restarts the comparisons: the sizes stop measuring the same thing.
-pub const DETECTOR_VERSION: u64 = 2
+pub const DETECTOR_VERSION: u64 = 3
 const MAX_ERRORS: u64 = 50
 /// Leftovers like `CACHEDIR.TAG` do not deserve a row of their own.
 const NOISE: u64 = 16384
@@ -11,6 +11,8 @@ const NOISE: u64 = 16384
 const TURN: u64 = 384
 /// Folder listings in parallel, at most.
 const LANES: u64 = 8
+/// The list of parts of an Ollama model takes a few hundred bytes.
+const MAX_MANIFEST: u64 = 262_144
 
 @derive(std.Json)
 pub struct Root {
@@ -103,6 +105,8 @@ struct Acc {
     tool: str
     evidence: str
     blocked: str
+    /// Name to show instead of the path, if the folder has a cryptic one.
+    label: str = ""
     files: Vec<(u64, u64, u64)> = []
     newest: i64 = 0
     incomplete: bool = false
@@ -122,6 +126,14 @@ enum Mode {
     MaybeBlood
     GradleOut
     NpmRoot
+    /// Folder of a tool: only the children it knows are measured.
+    Tool(drain.rules.RootKind)
+    CargoRegistry
+    GradleWrapper
+    GradleDists
+    MaybeBrowser
+    MaybeDerived
+    LmPublisher
     Agent(drain.rules.RootKind)
     Opaque
 }
@@ -223,11 +235,12 @@ priv fn Run.root_ctx(mut r: Run, input: Input, ix: u64) -> Ctx {
     match kind {
         .Folder | .T3 => {}
         .Claude | .Codex => ctx.mode = .Agent(kind)
-        _ => {
-            let row: drain.rules.Kind = if kind is .Npm { .NpmCache } else if kind is .Pnpm { .PnpmStore } else { .PipCache }
+        .Npm | .Pnpm | .Pip | .Nuget | .Go | .GoBuild | .Uv => {
+            let row: drain.rules.Kind = match kind { .Npm => .NpmCache, .Pnpm => .PnpmStore, .Pip => .PipCache, .Nuget => .NugetPackages, .Go => .GoModules, .GoBuild => .GoBuild, _ => .UvCache }
             ctx.mode = if kind is .Npm { .NpmRoot } else { .Opaque }
             ctx.sink = r.row(ctx, row, path, "The usual folder of that cache.")
         }
+        _ => ctx.mode = .Tool(kind)
     }
     ctx
 }
@@ -293,6 +306,18 @@ priv fn Run.enter(mut r: Run, dir: str, mut ctx: Ctx, items: Vec<drain.os.Item>,
                 ctx.mode = .Opaque
             } else { ctx.mode = .Free }
         }
+        .MaybeBrowser => {
+            if n.file(items, "installation_complete") { ctx.sink = r.row(ctx, .Browser, dir, "INSTALLATION_COMPLETE inside, from Playwright.") }
+            ctx.mode = .Opaque
+        }
+        .MaybeDerived => {
+            if n.file(items, "info.plist") && drain.rules.derived_name(drain.os.base_name(dir)) is .Some(name) {
+                ctx.place = r.place(Place { origin: "Xcode", project: name })
+                ctx.sink = r.row(ctx, .XcodeData, dir, "info.plist inside and the name Xcode gives it.")
+            }
+            ctx.mode = .Opaque
+        }
+        .Tool(.Ollama) => r.ollama(ctx, dir)
         .TargetChild { manifest, triple } => {
             let profile = n.dir(items, ".fingerprint") || n.dir(items, "incremental") || n.dir(items, "deps") || n.file(items, ".cargo-lock")
             if profile {
@@ -341,6 +366,70 @@ priv fn Run.enter(mut r: Run, dir: str, mut ctx: Ctx, items: Vec<drain.os.Item>,
         ctx.sink = r.row(ctx, .BloodToolchain, dir, "blood.exe inside bin.")
         ctx.mode = .Opaque
     }
+}
+
+/// Each manifest names the files of one model. They are shared, so every one counts only once.
+priv fn Run.ollama(mut r: Run, ctx: Ctx, dir: str) needs { drain.os.Files, std.sys.Fs } {
+    let blobs: Map<str, drain.os.Item> = Map.new()
+    let names: Vec<str> = []
+    let store = drain.os.join(dir, "blobs")
+    for i in read_dir(store).items {
+        if i.is_dir() || i.is_link() { continue }
+        r.out.files += 1
+        names.push(i.name.clone())
+        blobs.insert(i.name.clone(), i.clone())
+    }
+    let used: Set<str> = Set.new()
+    // registry/namespace/model/tag
+    let level: Vec<str> = [drain.os.join(dir, "manifests")]
+    for depth in 0..4u64 {
+        let next: Vec<str> = []
+        for at in level {
+            for i in read_dir(at).items {
+                if i.is_link() || i.odd { continue }
+                let path = drain.os.join(at, i.name)
+                if i.is_dir() { next.push(path); continue }
+                if depth != 3 || i.size > MAX_MANIFEST { continue }
+                let parts = ollama_parts(path)
+                if parts.is_empty() { continue }
+                let owner = drain.os.base_name(drain.os.parent(at) ?? "")
+                let model = "${if owner == "library" { "" } else { "$owner/" }}${drain.os.base_name(at)}:${i.name}"
+                let ix = r.row(ctx, .OllamaModel, path, "Its parts are listed in the manifest of Ollama.")
+                r.accs[ix].label = model
+                r.accs[ix].newest = i.modified
+                for p in parts {
+                    let .Some(b) = blobs.lookup(p) else { continue }
+                    let _ = used.insert(p.clone())
+                    r.bytes += b.allocated
+                    r.accs[ix].files.push((b.id, b.size, b.allocated))
+                }
+            }
+        }
+        level = move next
+    }
+    let rest = NONE
+    for name in names {
+        let .Some(b) = blobs.lookup(name) else { continue }
+        if used.contains(name) { continue }
+        if rest == NONE { rest = r.row(ctx, .OllamaOther, store, "No manifest of Ollama names them.") }
+        r.bytes += b.allocated
+        if b.modified > r.accs[rest].newest { r.accs[rest].newest = b.modified }
+        r.accs[rest].files.push((b.id, b.size, b.allocated))
+    }
+}
+
+@derive(std.Json)
+struct Part { digest: str = "" }
+@derive(std.Json)
+struct Manifest { config: Part = Part {}, layers: Vec<Part> = [] }
+
+/// Names in `blobs` of what a model is made of. Empty if the file is something else.
+priv fn ollama_parts(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let m: Manifest = try { std.json.decode<Manifest>(std.sys.Fs.read_text(path)?)? } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => { return out } }
+    for l in m.layers { if !l.digest.is_empty() { out.push(l.digest.replace(":", "-")) } }
+    if !out.is_empty() && !m.config.digest.is_empty() { out.push(m.config.digest.replace(":", "-")) }
+    out
 }
 
 /// Android modules are all called `app`: the folder above says which one it is.
@@ -395,6 +484,41 @@ priv fn Run.child(mut r: Run, dir: str, ctx: Ctx, items: Vec<drain.os.Item>, n: 
         .GradleOut => {
             out.mode = .Opaque
             if name == "intermediates" { out.sink = r.row(ctx, .GradleWork, path, "intermediates subfolder of a Gradle output.") }
+        }
+        .Tool(kind) => {
+            out.mode = .Opaque
+            match kind {
+                .Cargo => if name == "registry" { out.mode = .CargoRegistry } else if name == "git" { out.sink = r.row(ctx, .CargoGit, path, "git folder of the Cargo home.") } else { return .None }
+                .Gradle => if name == "caches" { out.sink = r.row(ctx, .GradleShared, path, "caches folder of the Gradle home.") } else if name == "wrapper" { out.mode = .GradleWrapper } else { return .None }
+                .Playwright => if drain.rules.browser_dir(name) { out.mode = .MaybeBrowser } else { return .None }
+                .Xcode => if drain.rules.derived_name(drain.os.base_name(path)) is .Some(_) { out.mode = .MaybeDerived } else { return .None }
+                .Pods => if name == "pods" { out.sink = r.row(ctx, .PodsCache, path, "Pods folder of the CocoaPods cache.") } else { return .None }
+                .HuggingFace => {
+                    let .Some(label) = drain.rules.hub_repo(drain.os.base_name(path)) else { return .None }
+                    out.sink = r.row(ctx, .HfModel, path, "Folder of the Hugging Face cache for that repository.")
+                    r.accs[out.sink].label = label
+                }
+                .LmStudio => if name.starts_with(".") { return .None } else { out.mode = .LmPublisher }
+                // Ollama was already measured from its manifests.
+                _ => return .None
+            }
+        }
+        .CargoRegistry => {
+            out.mode = .Opaque
+            if name == "src" { out.sink = r.row(ctx, .CargoSources, path, "registry/src folder of the Cargo home.") }
+            else if name == "cache" { out.sink = r.row(ctx, .CargoCrates, path, "registry/cache folder of the Cargo home.") }
+            else { return .None }
+        }
+        .GradleWrapper => if name == "dists" { out.mode = .GradleDists } else { return .None }
+        .GradleDists => {
+            if !drain.rules.gradle_dist(name) { return .None }
+            out.mode = .Opaque
+            out.sink = r.row(ctx, .GradleDist, path, "wrapper/dists folder of the Gradle home.")
+        }
+        .LmPublisher => {
+            out.mode = .Opaque
+            out.sink = r.row(ctx, .LmModel, path, "Publisher and model folders of LM Studio.")
+            r.accs[out.sink].label = "${drain.os.base_name(dir)}/${drain.os.base_name(path)}"
         }
         .NpmRoot => {
             out.mode = .Opaque
@@ -453,7 +577,7 @@ priv fn Run.visit(mut r: Run, input: Input, dir: str, at: Ctx, items: Vec<drain.
     if !opaque { r.enter(dir, mut ctx, items, names) }
     let agent: Map<drain.rules.Kind, u64> = Map.new()
     for item in items {
-        // `node_modules` is full of symbolic links outside Windows: they count as files.
+        // `node_modules` is full of links: they count as files and nobody goes through them.
         let leaf = item.is_symlink() && ctx.sink != NONE && r.accs[ctx.sink].kind.allows_symlinks()
         if item.is_link() && !leaf {
             if ctx.sink != NONE { r.accs[ctx.sink].links = true }
@@ -562,7 +686,7 @@ priv fn finish(a: Acc, p: Place, input: Input, mut seen: Set<(u64, u64)>) -> Opt
         root_id: root.id
         path: a.path.clone()
         // Rows of a profile share a folder: what they hold tells them apart.
-        short: if a.kind is .AgentCache | .AgentLogs | .AgentSessions | .AgentOther { f.title.to_owned() } else { short_path(a.path, p) }
+        short: if a.kind is .AgentCache | .AgentLogs | .AgentSessions | .AgentOther { f.title.to_owned() } else if !a.label.is_empty() { a.label.clone() } else { short_path(a.path, p) }
         kind: a.kind
         safety: f.safety
         tool: if !a.tool.is_empty() { a.tool.clone() } else if f.tool.is_empty() { "Git" } else { f.tool.to_owned() }

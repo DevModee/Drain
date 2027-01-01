@@ -41,9 +41,10 @@ test "webpack structure" {
 }
 
 test "what gets moved can be rebuilt and the rest is not moved" {
-    let good: Vec<drain.rules.Kind> = [.CargoIncremental, .CargoDeps, .CargoBuild, .NextWebpack, .NextTurbopack, .GradleWork, .GradleCache, .DotnetObj, .NodeModules, .NpmContent]
+    let good: Vec<drain.rules.Kind> = [.CargoIncremental, .CargoDeps, .CargoBuild, .NextWebpack, .NextTurbopack, .GradleWork, .GradleCache, .DotnetObj, .NodeModules, .NpmContent
+        .PipCache, .CargoSources, .CargoCrates, .GradleShared, .GradleDist, .NugetPackages, .GoModules, .GoBuild, .UvCache, .Browser, .XcodeData, .PodsCache, .HfModel]
     for x in good { assert x.movable() && x.facts().safety == .Regenerable }
-    let rest: Vec<drain.rules.Kind> = [.CargoOutput, .CargoOther, .NextData, .NextOutput, .GradleBuild, .DotnetOutput, .PythonVenv, .NpmCache, .PnpmStore, .AgentCache, .AgentLogs, .AgentOther, .AgentSessions, .WorktreeCopy, .BloodOutput, .BloodStore, .BloodToolchain]
+    let rest: Vec<drain.rules.Kind> = [.CargoOutput, .CargoOther, .NextData, .NextOutput, .GradleBuild, .DotnetOutput, .PythonVenv, .NpmCache, .PnpmStore, .AgentCache, .AgentLogs, .AgentOther, .AgentSessions, .WorktreeCopy, .BloodOutput, .BloodStore, .BloodToolchain, .CargoGit, .OllamaModel, .OllamaOther, .LmModel]
     for x in rest { assert !x.movable() && x.facts().safety != .Regenerable }
 }
 
@@ -70,6 +71,8 @@ test "big folders: names of each tool" {
         (.DotnetObj, "project.assets.json", false), (.DotnetObj, drain.os.native("Debug/net9.0/App.dll"), false), (.DotnetObj, "App.csproj.nuget.g.props", false)
         (.NodeModules, "react", true), (.NodeModules, ".package-lock.json", false), (.NodeModules, drain.os.native("react/index.js"), false)
         (.NpmContent, drain.os.native("content-v2/sha512/ab/cd"), false), (.GradleWork, drain.os.native("dex/debug/a.dex"), false)
+        (.UvCache, drain.os.native("sdists-v6/.git"), false), (.Browser, "PrintDeps.exe", false), (.Browser, "COPYING.LGPLv2.1", false), (.Browser, "ffmpeg-linux", false)
+        (.XcodeData, drain.os.native("SourcePackages/checkouts/a/.git"), true)
     ]
     for (kind, rel, dir) in ok { assert drain.rules.expected(kind, rel, dir) }
     let bad: Vec<(drain.rules.Kind, str, bool)> = [
@@ -77,6 +80,7 @@ test "big folders: names of each tool" {
         (.NextTurbopack, "fotos", true), (.NextTurbopack, drain.os.native("v16.4.6-54b876b6/notas.txt"), false), (.NextTurbopack, drain.os.native("v16.4.6-54b876b6/sub"), true)
         (.GradleCache, "config.properties", false), (.DotnetObj, "Modelo.obj", false), (.DotnetObj, "texturas", true)
         (.NodeModules, "notas.txt", false), (.NodeModules, drain.os.native("paquete/.git"), true), (.GradleWork, drain.os.native("repo/.git"), true), (.NpmContent, "_npx", true)
+        (.UvCache, drain.os.native("sdists-v6/.git"), true), (.UvCache, drain.os.native("git-v0/checkouts/a/.git"), true), (.Browser, "notas.txt", false)
     ]
     for (kind, rel, dir) in bad { assert !drain.rules.expected(kind, rel, dir) }
 }
