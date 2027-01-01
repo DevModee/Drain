@@ -1,0 +1,182 @@
+/// Caches each tool shares between projects, and local models.
+namespace drain.caches_tests
+
+const DIST: str = "gradle-8.14.3-bin/10utluxaxniiv4wxiphsi49nj"
+const REGISTRY: str = "index.crates.io-1949cf8c6b5b557f"
+const HASH: str = "001b0d5ca4ea922721e3815f8079c1951a80cb9f6ce6417c8428c82c69f46eec"
+
+priv fn put(r: str, files: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in files { drain.fixture.file(drain.os.native("$r/$f"), 30_000)? }
+}
+
+priv fn root(r: str, path: str) -> str { drain.os.native("$r/$path") }
+
+/// A home with what each tool leaves, and what nobody should touch next to it.
+priv fn home(r: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put(r, [
+        "cargo/registry/src/$REGISTRY/serde-1.0.1/src/lib.rs", "cargo/registry/cache/$REGISTRY/serde-1.0.1.crate"
+        "cargo/registry/index/$REGISTRY/config.json", "cargo/git/db/algo-1a2b/HEAD", "cargo/credentials.toml", "cargo/bin/rg.exe"
+        "gradle/caches/8.14.3/x.bin", "gradle/caches/modules-2/files-2.1/a.jar", "gradle/wrapper/dists/$DIST/gradle-8.14.3/lib/a.jar"
+        "gradle/firma.properties", "gradle/jdks/jdk-21/release", "gradle/wrapper/dists/mi-distro/a.zip"
+        "nuget/avalonia/12.1.3/lib/a.dll", "nuget/avalonia/12.1.3/.nupkg.metadata"
+        "mod/cache/download/golang.org/x/text/@v/v0.1.0.zip", "mod/golang.org/x/text@v0.1.0/go.mod"
+        "gobuild/00/$HASH-d", "gobuild/trim.txt"
+        "uv/archive-v0/abc/lib.py", "uv/CACHEDIR.TAG"
+        "playwright/chromium-1248/INSTALLATION_COMPLETE", "playwright/chromium-1248/chrome-win64/chrome.exe"
+        "playwright/mcp-chrome-1a2b/Default/Cookies", "playwright/firefox-1500/firefox/firefox.exe"
+        "pods/Pods/Release/AFNetworking/4.0/a.m", "xcode/Vein-abcdefghijklmnopqrstuvwxyzab/info.plist"
+        "xcode/Vein-abcdefghijklmnopqrstuvwxyzab/SourcePackages/checkouts/swift-log/.git/HEAD", "xcode/ModuleCache.noindex/a.pcm"
+        "hub/models--meta--llama/blobs/aa", "hub/models--meta--llama/snapshots/1/config.json", "hub/version.txt"
+        "lm/lmstudio-community/gemma-GGUF/gemma.gguf"
+    ])?
+}
+
+priv fn all(r: str) -> Vec<(str, drain.rules.RootKind)> {
+    [
+        (root(r, "cargo"), .Cargo), (root(r, "gradle"), .Gradle), (root(r, "nuget"), .Nuget), (root(r, "mod"), .Go), (root(r, "gobuild"), .GoBuild)
+        (root(r, "uv"), .Uv), (root(r, "playwright"), .Playwright), (root(r, "pods"), .Pods), (root(r, "xcode"), .Xcode), (root(r, "hub"), .HuggingFace), (root(r, "lm"), .LmStudio)
+    ]
+}
+
+test "each shared cache is recognized and nothing next to it is" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        home(r)?
+        let o = drain.fixture.scan(all(r), [])
+        assert o.error_count == 0
+        let clean: Vec<drain.rules.Kind> = [.CargoSources, .CargoCrates, .GradleShared, .GradleDist, .NugetPackages, .GoModules, .GoBuild, .UvCache, .Browser, .PodsCache, .XcodeData, .HfModel]
+        for k in clean {
+            let .Some(i) = drain.fixture.find(o, k) else { assert false; return }
+            assert drain.fixture.count(o, k) == 1 && o.entries[i].movable && o.entries[i].blocked == ""
+            let c = drain.tree.check(o.entries[i].path, k, 0, 4_000_000_000_000, false)?
+            drain.os.close(c.handle)
+            assert o.entries[i].print is .Some(p) && p.agrees(c.print)
+        }
+        for k in [drain.rules.Kind.CargoGit, .LmModel] {
+            let .Some(i) = drain.fixture.find(o, k) else { assert false; return }
+            assert !o.entries[i].movable
+        }
+        for e in o.entries {
+            for own in ["cargo", "credentials.toml", "bin", "jdks", "mi-distro", "mcp-chrome-1a2b", "firefox-1500", "ModuleCache.noindex", "index"] { assert drain.os.base_name(e.path) != own }
+        }
+        let .Some(h) = drain.fixture.find(o, .HfModel) else { assert false; return }
+        assert o.entries[h].short == "meta/llama" && o.entries[h].category() == .Models
+        let .Some(x) = drain.fixture.find(o, .XcodeData) else { assert false; return }
+        assert o.entries[x].project == "Vein" && o.entries[x].origin == "Xcode"
+        let .Some(m) = drain.fixture.find(o, .LmModel) else { assert false; return }
+        assert o.entries[m].short == "lmstudio-community/gemma-GGUF"
+    }
+}
+
+test "something of a person inside a shared cache stops it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        home(r)?
+        put(r, [
+            "cargo/registry/src/notas/a.txt", "cargo/registry/cache/$REGISTRY/tesis.docx", "gradle/caches/fotos/a.jpg", "gradle/wrapper/dists/$DIST/tesis.docx"
+            "nuget/fotos/verano/a.jpg", "mod/apuntes/a.txt", "gobuild/fuzz/caso/a", "uv/mis cosas/a", "hub/models--meta--llama/notas.txt"
+            "playwright/chromium-1248/notas.txt", "pods/Pods/cosas/a", "xcode/Vein-abcdefghijklmnopqrstuvwxyzab/notas.txt"
+        ])?
+        let o = drain.fixture.scan(all(r), [])
+        let seen: u64 = 0
+        for e in o.entries {
+            if !e.kind.movable() { continue }
+            seen += 1
+            let why = try { let c = drain.tree.check(e.path, e.kind, 0, 4_000_000_000_000, false)?; drain.os.close(c.handle); "" } catch { drain.tree.Blocked { why } => why }
+            assert why == "it contains files the tool does not create" || why == "it has folders that are not installed packages"
+        }
+        assert seen == 12
+    }
+}
+
+test "a cache that is on the list itself moves, comes back and is deleted" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        home(r)?
+        let mod = root(r, "mod")
+        let shut = drain.os.native("$mod/golang.org/x/text@v0.1.0")
+        // Go leaves every module read-only.
+        if !(std.os.target() is .Windows) { assert drain.fixture.command(["chmod", "-R", "a-w", shut]) }
+        else { assert drain.fixture.command(["attrib", "+R", drain.os.native("$shut/go.mod")]) }
+        let before = drain.fixture.snapshot(mod)?
+        let g = drain.engine.open(drain.fixture.config(r))?
+        g.add_root(mod, .Go)?
+        drain.fixture.measure(mut g)?
+        let p = g.plan_move([drain.fixture.row(g, .GoModules)], drain.fixture.now())?
+        assert p.count == 1
+        let done = g.run_move(p.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?
+        assert done.done.len() == 1 && drain.os.gone(mod)
+        assert g.restore(done.done[0].id, false)? is .Done { .. }
+        assert drain.fixture.snapshot(mod)? == before
+        drain.fixture.measure(mut g, 1000)?
+        let q = g.plan_move([drain.fixture.row(g, .GoModules)], drain.fixture.now())?
+        let out = g.run_move(q.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?
+        let purge = g.plan_purge([out.done[0].id.clone()], drain.fixture.now())?
+        let freed = g.run_purge(purge.id, drain.fixture.now(), drain.fixture.go(), std.sync.Atomic.new(0u64), { _ => () })?
+        assert freed.done.len() == 1 && drain.fixture.slots(r) == 0 && drain.os.gone(mod)
+        // The neighbours are where they were.
+        assert !drain.os.gone(root(r, "cargo")) && !drain.os.gone(root(r, "hub"))
+    }
+}
+
+test "the folder somebody chose cannot be moved whole" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        drain.fixture.next(root(r, "dev"))?
+        let g = drain.fixture.engine(r)?
+        for k in [drain.rules.Kind.NodeModules, .CargoDeps, .NpmContent, .HfModel, .Browser] { assert !k.whole() }
+        // Cargo is working with its home: nothing of it moves.
+        home(r)?
+        let busy = root(r, "cargo/.package-cache")
+        drain.fixture.file(busy, 0)?
+        g.add_root(root(r, "cargo"), .Cargo)?
+        drain.fixture.measure(mut g)?
+        let .Some(lock) = drain.os.try_lock(busy)? else { assert false; return }
+        let p = g.plan_move([drain.fixture.row(g, .CargoCrates)], drain.fixture.now())?
+        let out = g.run_move(p.id, drain.fixture.now(), drain.fixture.go(), { _ => () })?
+        drain.os.close(lock)
+        assert out.done.is_empty() && out.skipped[0].blocked == "Cargo is using it right now"
+    }
+}
+
+test "Ollama models by name, with what they share counted once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        let blobs: [(str, u64); 4] = [("aa", 400_000), ("bb", 200_000), ("cc", 20_000), ("dd", 50_000)]
+        for (name, size) in blobs { drain.fixture.file(root(r, "ollama/blobs/sha256-$name"), size)? }
+        let library = root(r, "ollama/manifests/registry.ollama.ai")
+        std.sys.Fs.make_dir_all(drain.os.native("$library/library/llama3"))?
+        std.sys.Fs.make_dir_all(drain.os.native("$library/matias/mio"))?
+        std.sys.write_text(drain.os.native("$library/library/llama3/8b"), "{\"schemaVersion\":2,\"config\":{\"digest\":\"sha256:cc\",\"size\":1},\"layers\":[{\"mediaType\":\"x\",\"digest\":\"sha256:aa\"}]}")?
+        std.sys.write_text(drain.os.native("$library/matias/mio/latest"), "{\"layers\":[{\"digest\":\"sha256:aa\"},{\"digest\":\"sha256:bb\"}]}")?
+        // A manifest that cannot be read does not hide the rest.
+        std.sys.write_text(drain.os.native("$library/matias/mio/roto"), "no es json")?
+        let o = drain.fixture.scan([(root(r, "ollama"), .Ollama)], [])
+        assert drain.fixture.count(o, .OllamaModel) == 2 && drain.fixture.count(o, .OllamaOther) == 1
+        assert drain.fixture.logical(o) == 670_000
+        for e in o.entries {
+            assert !e.movable && e.category() == .Models
+            if e.kind == .OllamaOther { assert e.logical == 50_000; continue }
+            assert e.short == "llama3:8b" || e.short == "matias/mio:latest"
+        }
+    }
+}
+
+test "names of each shared cache" {
+    for (name, good) in [("chromium-1248", true), ("chromium_headless_shell-1248", true), ("mcp-chrome-1a2b", false), ("-12", false), ("chromium-", false)] { assert drain.rules.browser_dir(name) == good }
+    assert drain.rules.hub_repo("models--meta-llama--Llama-3") is .Some(x) && x == "meta-llama/Llama-3"
+    assert drain.rules.hub_repo("version.txt") is .None && drain.rules.hub_repo("models--") is .None
+    assert drain.rules.derived_name("Mi App-abcdefghijklmnopqrstuvwxyzab") is .Some(n) && n == "Mi App"
+    assert drain.rules.derived_name("ModuleCache.noindex") is .None
+    assert drain.rules.gradle_dist("gradle-9.8.1-bin") && !drain.rules.gradle_dist("mi-gradle")
+}
