@@ -38,6 +38,11 @@ pub fn plural(l: drain.lang.Lang, n: u64, one: str, many: str) -> str { if n == 
 /// `6 folders`, the most used one.
 pub fn folders(l: drain.lang.Lang, n: u64) -> str { plural(l, n, l.t("folder", "carpeta"), l.t("folders", "carpetas")) }
 
+pub fn projects(l: drain.lang.Lang, n: u64) -> str { plural(l, n, l.t("project", "proyecto"), l.t("projects", "proyectos")) }
+
+/// Projects and caches together.
+pub fn places(l: drain.lang.Lang, n: u64) -> str { plural(l, n, l.t("place", "lugar"), l.t("places", "lugares")) }
+
 /// How old something is.
 pub fn ago(l: drain.lang.Lang, ms: i64) -> str {
     let m = ms / 60_000

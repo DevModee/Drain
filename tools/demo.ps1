@@ -72,6 +72,10 @@ New-Cargo "$dev\relay" 260 340
 New-Next "$dev\city map" 120 260
 $old = (Get-Date).AddDays(-112)
 New-Next "$dev\catalog" 90 510
+# The folders just created would say otherwise.
+foreach ($p in @{ At = 'relay'; Days = 47 }, @{ At = 'city map'; Days = 47 }, @{ At = 'catalog'; Days = 112 }) {
+    foreach ($d in Get-ChildItem -LiteralPath "$dev\$($p.At)" -Directory) { $d.LastWriteTime = (Get-Date).AddDays(-$p.Days) }
+}
 $old = $recent
 New-Sample "$dev\hello\package.blood" 300
 New-Sample "$dev\hello\package.lock" 200

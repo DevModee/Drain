@@ -50,6 +50,8 @@ pub struct Entry {
     pub shared: u64
     /// Last write, in Unix milliseconds.
     pub newest: i64
+    /// Last time somebody worked on the project, as far as its own files tell. Zero if unknown.
+    pub touched: i64 = 0
     pub complete: bool
     pub evidence: str
     /// Why a kind that can be moved is only measured.
@@ -61,6 +63,8 @@ pub struct Entry {
 pub fn Entry.category(e: Entry) -> drain.rules.Category { e.kind.facts().category }
 /// Project and working copy, if the row belongs to one.
 pub fn Entry.owner(e: Entry) -> str { if e.workspace.is_empty() { e.project.clone() } else { "${e.project} · ${e.workspace}" } }
+/// Last sign of life, of the folder or of its project.
+pub fn Entry.used(e: Entry) -> i64 { std.num.max(e.newest, e.touched) }
 pub fn Entry.drive(e: Entry) -> str { std.text.ascii_upper_str(e.path[0..2].clone()) }
 
 @derive(std.Json)
@@ -653,13 +657,20 @@ pub fn run(input: Input, cancel: std.sync.Atomic<u32>, progress: (Progress) -> (
         if c == .Equal { accs[a].kind.cmp(accs[b].kind) } else { c }
     }
     let seen: Set<(u64, u64)> = Set.new()
+    let touched: Map<str, i64> = Map.new()
     for ix in order {
         if cancel.load(.Relaxed) != 0 {
             r.out.cancelled = true
             r.out.entries.clear()
             break
         }
-        if finish(accs[ix], r.places[accs[ix].place], input, mut seen) is .Some(e) { r.out.entries.push(move e) }
+        if finish(accs[ix], r.places[accs[ix].place], input, mut seen) is .Some(e) {
+            if !e.home.is_empty() {
+                e.touched = if touched.lookup(e.home) is .Some(t) { t } else { touch(e.home) }
+                touched.insert(e.home.clone(), e.touched)
+            }
+            r.out.entries.push(move e)
+        }
     }
     move r.out
 }
@@ -743,6 +754,27 @@ priv fn finish(a: Acc, p: Place, input: Input, mut seen: Set<(u64, u64)>) -> Opt
         }
     }
     .Some(e)
+}
+
+/// Folders that programs write and not people.
+const MADE: [str; 6] = ["target", "node_modules", "build", "dist", "out", "obj"]
+
+/// Newest date among the files next to the project's own folder and the records of Git.
+/// Dependencies can be months old in a project somebody uses every day.
+priv fn touch(home: str) -> i64 needs { drain.os.Files } {
+    let items = try { let h = drain.os.open(home, .List)?; defer drain.os.close(h); drain.os.list(h)? } catch { drain.os.Fail { .. } => [] }
+    let last: i64 = 0
+    for i in items {
+        let made = i.name.starts_with(".") || (for m in MADE { if i.name == m { break true } } else { false })
+        if !(i.is_dir() && made) && i.modified > last { last = i.modified }
+    }
+    for name in [".git/index", ".git/logs/HEAD"] { last = std.num.max(last, modified(drain.os.join(home, drain.os.native(name)))) }
+    if last == 0 { 0 } else { drain.os.unix_ms(last) }
+}
+
+/// Date of a file, or zero if it cannot be known.
+priv fn modified(path: str) -> i64 needs { drain.os.Files } {
+    try { let h = drain.os.open(path, .Look)?; defer drain.os.close(h); drain.os.info(h)?.modified } catch { drain.os.Fail { .. } => 0 }
 }
 
 priv fn short_path(path: str, p: Place) -> str {
