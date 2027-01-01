@@ -164,7 +164,7 @@ priv fn figure(s: drain.app.State, r: drain.engine.Results, mut v: ui.View<drain
     let what = if s.tool.is_empty() { "" } else { " ${l.t("from", "de")} ${s.tool}" }
     let where = if s.drive.is_empty() { "" } else { " ${l.t("on", "en")} ${s.drive}" }
     let sub = if s.cleanable == 0 { "${l.t("Nothing to clean", "No hay nada para limpiar")}$what$where" }
-        else { "${l.t("can be cleaned", "se pueden limpiar")}$what$where · ${drain.view_list.places(l, s.places)}" }
+        else { "${l.t("can be cleaned", "se pueden limpiar")}$what$where · ${drain.text.places(l, s.places)}" }
     v.row("under", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
         drain.look.text(mut v, "sub", sub, 12.0, drain.look.REGULAR, drain.look.SOFT)
         v.space()

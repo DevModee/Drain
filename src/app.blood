@@ -59,6 +59,7 @@ pub enum Msg {
     Daily
     Paused
     Notices
+    OldNotice
     Threshold(bool)
     Compare(drain.store.Compare)
     Language(drain.lang.Lang)
@@ -82,6 +83,8 @@ pub struct Bunch {
     pub bytes: u64 = 0
     pub grown: i64 = 0
     pub newest: i64 = 0
+    /// Last sign of life of the project, not only of these folders.
+    pub used: i64 = 0
     pub movable: u64 = 0
 }
 
@@ -106,8 +109,6 @@ pub struct Logo { pub big: ui.ImageId, pub small: ui.ImageId }
 pub const VERSION: str = "0.4.0"
 pub const REPO: str = "https://github.com/DevModee/Drain"
 pub const PAGE: u64 = 40
-/// Untouched for this long, something counts as old.
-pub const OLD_DAYS: i64 = 30
 const DAY_MS: i64 = 86_400_000
 
 pub struct State {
@@ -284,6 +285,7 @@ pub fn update(mut s: State, move m: Msg) {
         .Daily => { let to = s.view.settings; to.daily = !to.daily; s.settings(to) }
         .Paused => { let to = s.view.settings; to.paused = !to.paused; s.settings(to) }
         .Notices => { let to = s.view.settings; to.notices = !to.notices; s.settings(to) }
+        .OldNotice => { let to = s.view.settings; to.old = !to.old; s.settings(to) }
         .Threshold(up) => {
             let to = s.view.settings
             let step: u64 = if to.threshold_gb < 10 || (to.threshold_gb == 10 && !up) { 1 } else { 5 }
@@ -420,6 +422,7 @@ priv fn State.arrange(mut s: State) {
             out[ix].bytes += e.allocated
             out[ix].grown += grown
             if e.newest > out[ix].newest { out[ix].newest = e.newest }
+            if e.used() > out[ix].used { out[ix].used = e.used() }
             if e.movable { out[ix].movable += 1 }
             if out[ix].category == .Deps && e.category() != .Deps { out[ix].tool = e.tool.clone(); out[ix].category = e.category() }
             let known = for t in out[ix].tools.split(" · ") { if t == e.tool { break true } } else { false }
@@ -500,7 +503,7 @@ priv fn State.flip_all(mut s: State, ids: Vec<str>) {
     for id in ids { if all { let _ = s.picked.remove(id) } else { let _ = s.picked.insert(id.clone()) } }
 }
 
-pub fn State.is_old(s: State, b: Bunch) -> bool { s.now - b.newest > OLD_DAYS * DAY_MS }
+pub fn State.is_old(s: State, b: Bunch) -> bool { s.now - b.used > drain.engine.OLD_DAYS * DAY_MS }
 
 /// How much the list offers to select, and how much of it is old.
 pub fn State.offers(s: State) -> (u64, u64) {
