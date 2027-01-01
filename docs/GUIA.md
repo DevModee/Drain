@@ -30,13 +30,22 @@ Las descargas no están firmadas con un certificado pago, así que SmartScreen e
 | Rust | `incremental`, `deps` y `build` dentro de `target`. Tus ejecutables quedan. |
 | Next.js | Las cachés de webpack y de Turbopack |
 | Node.js | `node_modules`, solo con un `package.json` y un archivo de bloqueo al lado |
-| npm | Los paquetes descargados (`_cacache`) |
 | Gradle | `build/intermediates` y la carpeta `.gradle` del proyecto. Tus APK quedan. |
 | .NET | `obj` |
+| Xcode | Los datos derivados de cada proyecto |
+| npm, pip, uv, NuGet, Go, CocoaPods | Los paquetes descargados, y la caché de compilación de Go |
+| Cargo | `registry/src` y `registry/cache` |
+| Gradle, para todos los proyectos | `caches`, y cada versión de `wrapper/dists` |
+| Playwright | Cada versión de los navegadores |
+| Hugging Face | Cada modelo y dataset de su caché |
+
+**Modelos.** Los de Hugging Face se pueden limpiar de a uno. «Marcar todo» y «Sin cambios hace más de 30 días» no los incluyen, salvo que filtres por Hugging Face: tardan en volver a descargarse y su fecha es la de la descarga, no la del último uso. Los modelos de Ollama comparten archivos y los de LM Studio pueden estar copiados a mano, así que Drain muestra sus nombres y tamaños en **Todo** y se quitan desde cada programa.
+
+**Cachés en otro lugar.** Si moviste una caché, Drain sigue `CARGO_HOME`, `GRADLE_USER_HOME`, `NUGET_PACKAGES`, `GOMODCACHE`, `GOPATH`, `GOCACHE`, `UV_CACHE_DIR`, `PLAYWRIGHT_BROWSERS_PATH`, `PIP_CACHE_DIR`, `npm_config_cache`, `HF_HOME`, `HF_HUB_CACHE` y `OLLAMA_MODELS`. No lee los archivos de configuración de esas herramientas. En macOS y Linux, un programa abierto desde el escritorio puede no ver las variables de tu terminal.
 
 El resto solo se mide y aparece en **Todo**: ejecutables, salidas de compilación, entornos de Python, perfiles de agentes, sesiones, configuración y copias de trabajo.
 
-Una carpeta también queda bloqueada si Drain encuentra un archivo que la herramienta no crea, algo versionado en Git, un enlace a otro lugar o cambios de los últimos diez minutos. El detalle dice cuál fue el motivo.
+Una carpeta también queda bloqueada si Drain encuentra un archivo que la herramienta no crea, algo versionado en Git, un enlace donde la herramienta no los crea o cambios de los últimos diez minutos. El detalle dice cuál fue el motivo.
 
 **Creció** compara dos mediciones completas de las mismas carpetas, así que necesita una segunda medición.
 
@@ -81,12 +90,12 @@ Si borrás los datos con carpetas en cuarentena, las perdés.
 .\drain.exe --data D:\drain-demo\data --home D:\drain-demo\home
 ```
 
-Ocupa cerca de 7 GB reales, o la décima parte con `-Scale 0.1`. Para terminar, salí de Drain y borrá `D:\drain-demo`. En macOS y Linux usá `tools/demo.sh`, que ocupa cerca de 1 GB.
+Ocupa cerca de 10 GB reales, o la décima parte con `-Scale 0.1`. Para terminar, salí de Drain y borrá `D:\drain-demo`. En macOS y Linux usá `tools/demo.sh`, que ocupa cerca de 1 GB.
 
 ## Límites actuales
 
 - Cada medición recorre las carpetas completas. Drain no vigila los cambios del disco.
-- No sigue enlaces simbólicos ni junctions, y no admite unidades de red.
+- No sigue enlaces simbólicos ni junctions: al borrar una carpeta como `node_modules` se van sus enlaces y queda lo que apuntan. No admite unidades de red.
 - En macOS y Linux, un archivo abierto no impide mover su carpeta, como sí pasa en Windows. Drain se guía por los diez minutos sin cambios y por el bloqueo de Cargo, así que cerrá antes el editor y los servidores de desarrollo.
 - En APFS, Btrfs y otros sistemas que comparten bloques entre copias, limpiar puede liberar menos de lo que se muestra.
 - En Linux con Wayland, el sistema decide dónde aparece el panel.

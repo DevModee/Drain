@@ -30,13 +30,22 @@ To use Drain in Spanish, open Settings and choose Español.
 | Rust | `incremental`, `deps` and `build` inside `target`. Your executables stay. |
 | Next.js | The webpack and Turbopack caches |
 | Node.js | `node_modules`, only with a `package.json` and a lockfile next to it |
-| npm | Downloaded packages (`_cacache`) |
 | Gradle | `build/intermediates` and the project `.gradle`. Your APKs stay. |
 | .NET | `obj` |
+| Xcode | The derived data of each project |
+| npm, pip, uv, NuGet, Go, CocoaPods | Downloaded packages, and the build cache of Go |
+| Cargo | `registry/src` and `registry/cache` |
+| Gradle, for all projects | `caches`, and each version in `wrapper/dists` |
+| Playwright | Each browser version |
+| Hugging Face | Each model and dataset in the hub cache |
+
+**Models.** Hugging Face models can be cleaned one by one. "Select all" and "Untouched for 30+ days" leave them out unless you filter by Hugging Face: they are slow to download again, and their date says when they were downloaded, not when you last used them. Ollama models share files and LM Studio ones may have been copied by hand, so Drain shows their names and sizes in **All** and you remove them from there.
+
+**Caches in another place.** If you moved a cache, Drain follows `CARGO_HOME`, `GRADLE_USER_HOME`, `NUGET_PACKAGES`, `GOMODCACHE`, `GOPATH`, `GOCACHE`, `UV_CACHE_DIR`, `PLAYWRIGHT_BROWSERS_PATH`, `PIP_CACHE_DIR`, `npm_config_cache`, `HF_HOME`, `HF_HUB_CACHE` and `OLLAMA_MODELS`. It does not read the settings files of those tools. On macOS and Linux, a program opened from the desktop may not see the variables of your terminal.
 
 Everything else is only measured and shows up in **All**: executables, build outputs, Python environments, agent profiles, sessions, settings and working copies.
 
-A folder is also blocked when Drain finds a file the tool does not create, something tracked by Git, a link to another place, or changes from the last ten minutes. The detail says which one it was.
+A folder is also blocked when Drain finds a file the tool does not create, something tracked by Git, a link where the tool makes none, or changes from the last ten minutes. The detail says which one it was.
 
 **Grew** compares two complete scans of the same folders, so it needs a second scan.
 
@@ -81,12 +90,12 @@ If you delete the data while folders are in quarantine, you lose them.
 .\drain.exe --data D:\drain-demo\data --home D:\drain-demo\home
 ```
 
-It takes about 7 GB of real space, or a tenth with `-Scale 0.1`. To finish, exit Drain and delete `D:\drain-demo`. On macOS and Linux use `tools/demo.sh`, which takes about 1 GB.
+It takes about 10 GB of real space, or a tenth with `-Scale 0.1`. To finish, exit Drain and delete `D:\drain-demo`. On macOS and Linux use `tools/demo.sh`, which takes about 1 GB.
 
 ## Current limits
 
 - Each scan walks the whole folders. Drain does not watch the disk for changes.
-- It does not follow symbolic links or junctions, and does not support network drives.
+- It does not follow symbolic links or junctions: when a folder like `node_modules` is deleted, its links go and what they point to stays. It does not support network drives.
 - On macOS and Linux an open file does not stop a folder from moving, as it does on Windows. Drain relies on the ten quiet minutes and on Cargo's own lock, so close your editor and dev servers first.
 - On APFS, Btrfs and other systems that share blocks between copies, cleaning can free less than the size shown.
 - On Linux with Wayland, the system decides where the panel appears.

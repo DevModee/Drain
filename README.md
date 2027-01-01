@@ -26,13 +26,25 @@ Open it and it finds your projects on every local drive. You get one list, large
 | Rust | `incremental`, `deps` and `build` inside `target`. The executables stay. |
 | Next.js | The webpack and Turbopack caches |
 | Node.js | `node_modules` with a `package.json` and a lockfile next to it, from npm, pnpm, Yarn or Bun |
-| npm | Downloaded packages |
 | Gradle | `build/intermediates` and the project `.gradle`. The APKs stay. |
 | .NET | `obj` |
+| Xcode | The derived data of each project |
 
-Everything else is only measured: executables, build outputs, Python environments, the pnpm and pip caches, agent worktrees, and the Claude Code and Codex profiles. Drain compares scans too, so you can see what grew.
+It also looks at what each tool shares between projects, in its usual folder or where its environment variable says:
 
-A folder named `build` or `cache` proves nothing on its own. Drain looks for the project next to it and shows that evidence. A folder is blocked when it holds a file the tool does not create, something tracked by Git, a link, or changes from the last ten minutes.
+| Shared cache | Offered for cleaning |
+| --- | --- |
+| npm, pip, uv, NuGet, Go, CocoaPods | Downloaded packages, and the build cache of Go |
+| Cargo | Downloaded and unpacked crates |
+| Gradle | Downloaded dependencies, and each Gradle version on its own |
+| Playwright | Each browser version on its own |
+| Hugging Face | Each model and dataset on its own |
+
+Ollama and LM Studio models are listed by name with their size, and you remove them from there. Selecting everything leaves models out, since they are slow to download again.
+
+Everything else is only measured: executables, build outputs, Python environments, the pnpm store, agent worktrees, and the Claude Code and Codex profiles. Drain compares scans too, so you can see what grew.
+
+A folder named `build` or `cache` proves nothing on its own. Drain looks for the project next to it and shows that evidence. A folder is blocked when it holds a file the tool does not create, something tracked by Git, a link where the tool makes none, or changes from the last ten minutes.
 
 ## Cleaning can be undone
 
@@ -65,7 +77,7 @@ The [guide](docs/GUIDE.md) covers the quarantine, hiding folders, uninstalling a
 .\drain.exe --data D:\drain-demo\data --home D:\drain-demo\home
 ```
 
-The made-up profile takes about 7 GB. `-Scale 0.1` makes it a tenth of that. On macOS and Linux, `tools/demo.sh /tmp/drain-demo` creates a smaller one.
+The made-up profile takes about 10 GB. `-Scale 0.1` makes it a tenth of that. On macOS and Linux, `tools/demo.sh /tmp/drain-demo` creates a smaller one.
 
 ## Results
 
