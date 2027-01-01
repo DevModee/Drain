@@ -16,6 +16,8 @@ test "every kind of folder is explained in Spanish" {
         .CargoIncremental, .CargoDeps, .CargoBuild, .CargoOutput, .CargoOther, .NextWebpack, .NextTurbopack, .NextCompiler, .NextData, .NextOutput
         .GradleWork, .GradleBuild, .GradleCache, .DotnetObj, .DotnetOutput, .BloodOutput, .BloodStore, .BloodToolchain, .NodeModules, .PythonVenv
         .NpmContent, .NpmCache, .PnpmStore, .PipCache, .AgentCache, .AgentLogs, .AgentSessions, .AgentOther, .WorktreeCopy
+        .CargoSources, .CargoCrates, .CargoGit, .GradleShared, .GradleDist, .NugetPackages, .GoModules, .GoBuild, .UvCache, .Browser
+        .XcodeData, .PodsCache, .HfModel, .OllamaModel, .OllamaOther, .LmModel
     ]
     let es: drain.lang.Lang = .Spanish
     for k in kinds {
