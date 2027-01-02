@@ -1,0 +1,113 @@
+/// What changed in each version, and the clock of the screen that shows it. The list travels in
+/// the program: Drain asks nobody for news.
+namespace drain.news
+
+@derive(Copy, Eq, Show)
+pub enum Mark { New, Disk, Terminal, Bell, Memory, Move, System }
+
+pub struct Change { pub mark: Mark, pub title: str, pub text: str }
+
+pub struct Release { pub version: str, pub changes: Vec<Change> }
+
+/// Newest first.
+pub fn releases(l: drain.lang.Lang) -> Vec<Release> {
+    let here = std.os.target() is .Windows
+    let first: Vec<Change> = []
+    if here { first.push(Change { mark: .Memory, title: l.t("Left in memory", "Quedó en memoria"), text: l.t("See the dev servers, MCP servers and test browsers that stayed open after you closed the program that used them. You choose which ones to close.", "Mirá los servidores de desarrollo, servidores MCP y navegadores de prueba que siguieron abiertos después de cerrar el programa que los usaba. Vos elegís cuáles cerrar.") }) }
+    first.push(Change { mark: .New, title: l.t("What's new", "Novedades"), text: l.t("This screen. It opens once after an update, and you can come back from Settings. Move the pointer over the number.", "Esta pantalla. Se abre una vez después de actualizar y podés volver desde Ajustes. Pasá el puntero por el número.") })
+    first.push(if here { Change { mark: .Terminal, title: l.t("New commands", "Comandos nuevos"), text: l.t("drain-cli ps lists what is left in memory, stop closes it, and news shows this.", "drain-cli ps lista lo que quedó en memoria, stop lo cierra y news muestra esto.") } } else { Change { mark: .Terminal, title: l.t("New command", "Comando nuevo"), text: l.t("drain-cli news shows this in a terminal.", "drain-cli news muestra esto en la terminal.") } })
+    [
+        Release { version: "0.5.0", changes: first }
+        Release { version: "0.4.1", changes: [
+            Change { mark: .Terminal, title: l.t("Drain in a terminal", "Drain en la terminal"), text: l.t("drain-cli has the same list, review and quarantine, and commands with --json for scripts.", "drain-cli tiene la misma lista, revisión y cuarentena, y comandos con --json para scripts.") }
+            Change { mark: .Bell, title: l.t("Old projects", "Proyectos viejos"), text: l.t("A notice says how much is sitting in projects you have not touched for 30 days. Once a week at most.", "Un aviso dice cuánto ocupan los proyectos que no tocás hace 30 días. Como máximo una vez por semana.") }
+        ] }
+        Release { version: "0.4.0", changes: [
+            Change { mark: .Disk, title: l.t("Shared caches", "Cachés compartidas"), text: l.t("npm, pip, uv, NuGet, Go, CocoaPods, Cargo, Gradle, Playwright and Hugging Face.", "npm, pip, uv, NuGet, Go, CocoaPods, Cargo, Gradle, Playwright y Hugging Face.") }
+            Change { mark: .Disk, title: l.t("Local models", "Modelos locales"), text: l.t("Hugging Face models can be cleaned one by one. Ollama and LM Studio ones show their size.", "Los modelos de Hugging Face se limpian de a uno. Los de Ollama y LM Studio muestran su tamaño.") }
+            Change { mark: .New, title: l.t("A better age", "Una fecha más justa"), text: l.t("How old a project is now counts its own files and its Git activity.", "La antigüedad de un proyecto ahora cuenta sus archivos y su actividad en Git.") }
+        ] }
+        Release { version: "0.3.0", changes: [
+            Change { mark: .System, title: l.t("macOS and Linux", "macOS y Linux"), text: l.t("Experimental, with the same list and the same quarantine.", "Experimental, con la misma lista y la misma cuarentena.") }
+            Change { mark: .Move, title: l.t("In the background", "En segundo plano"), text: l.t("Close the panel while it cleans. A notice tells you when it is done.", "Cerrá el panel mientras limpia. Un aviso te dice cuándo terminó.") }
+            Change { mark: .Disk, title: l.t("One list", "Una sola lista"), text: l.t("Every project on every drive, largest first, with the logo of its tool.", "Todos los proyectos de todos los discos, de mayor a menor, con el logo de su herramienta.") }
+        ] }
+    ]
+}
+
+// The clock
+
+/// Row the picture reaches while the news are read.
+pub const REST: f32 = 80.0
+const ENTER: f32 = 0.75
+/// The version starts to form once there is something behind it.
+const WAIT: f32 = 0.25
+const FORM: f32 = 1.3
+/// Time to cover the window, and then to uncover it.
+pub const COVER: f32 = 0.42
+pub const CLEAR: f32 = 0.62
+/// The whirl slows down and stops if nobody does anything.
+const CALM: f32 = 12.0
+/// Milliseconds between frames, while something moves fast and while it only turns.
+pub const FAST_MS: u64 = 33
+pub const SLOW_MS: u64 = 100
+
+/// Seconds since each thing started. They only advance while the panel is open.
+@derive(Copy)
+pub struct Stage {
+    pub age: f32 = 0.0
+    /// Since the version on screen started to form.
+    pub formed: f32 = 0.0
+    /// Since somebody last did something.
+    pub idle: f32 = 0.0
+    /// Since the screen started to close, or below 0 if it did not.
+    pub leaving: f32 = -1.0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub pull: f32 = 0.0
+    /// The pointer is over the picture.
+    pub over: bool = false
+}
+
+/// One with everything in its place, for those who asked for less motion.
+pub fn still() -> Stage { Stage { age: 60.0, formed: 60.0, idle: 60.0 } }
+
+priv fn ease(t: f32) -> f32 { let u = 1.0 - std.num.clamp(t, 0.0, 1.0); 1.0 - u * u * u }
+
+pub fn Stage.step(mut s: Stage, seconds: f32) {
+    s.age += seconds
+    s.formed += seconds
+    s.idle += seconds
+    if s.leaving >= 0.0 { s.leaving += seconds }
+    // The digits go back to their place a little slower than they leave it.
+    let to: f32 = if s.over && s.leaving < 0.0 { 1.0 } else { 0.0 }
+    let pull = s.pull + (to - s.pull) * std.num.min(seconds * (if s.over { 9.0 } else { 5.0 }), 1.0)
+    s.pull = if pull < 0.004 { 0.0 } else { pull }
+}
+
+/// How long until the next frame. Zero: nothing moves.
+pub fn Stage.pace(s: Stage) -> u64 {
+    if s.leaving >= 0.0 || s.age < ENTER || s.formed < WAIT + FORM || (s.pull > 0.0 && s.idle < 1.2) { FAST_MS }
+    else if s.idle < CALM || s.pull > 0.0 && !s.over { SLOW_MS }
+    else { 0 }
+}
+
+/// The window is covered: whatever is behind can change.
+pub fn Stage.covered(s: Stage) -> bool { s.leaving >= COVER }
+
+pub fn Stage.ended(s: Stage) -> bool { s.leaving >= COVER + CLEAR }
+
+/// `rows` is how many cells tall the window is.
+pub fn Stage.pose(s: Stage, rows: f32) -> drain.dither.Pose {
+    let p = drain.dither.Pose { time: s.age, bottom: REST * ease(s.age / ENTER), drawn: (s.formed - WAIT) / (FORM * 0.9), x: s.x, y: s.y, pull: s.pull }
+    if s.leaving < 0.0 { return p }
+    let whole = rows + drain.dither.OUT
+    let t = std.num.clamp(s.leaving / COVER, 0.0, 1.0)
+    p.bottom = REST + (whole - REST) * t * t * (3.0 - 2.0 * t)
+    if s.covered() { p.top = (whole + drain.dither.OUT) * std.num.clamp((s.leaving - COVER) / CLEAR, 0.0, 1.0) - drain.dither.OUT }
+    p
+}
+
+/// Rows the picture needs, of the `all` in the window, which it only takes while it closes.
+/// `unit` is how much each one measures.
+pub fn Stage.rows(s: Stage, all: u64, unit: f32) -> u64 { if s.leaving >= 0.0 { all } else { std.num.min(((REST + 8.0) / unit).to_u64() + 1, all) } }

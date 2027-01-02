@@ -34,6 +34,7 @@ pub enum Job {
     Reveal { id: str }
     DismissNotice
     StarDone
+    NewsSeen
 }
 
 pub enum Event {
@@ -175,5 +176,6 @@ priv fn serve(mut g: drain.engine.Engine, move job: Job, out: std.sync.Channel<E
         .Reveal { id } => tell(out, .Reveal { path: g.row_path(id)? })
         .DismissNotice => g.dismiss_notice()
         .StarDone => g.star_done()?
+        .NewsSeen => g.news_seen()?
     }
 }

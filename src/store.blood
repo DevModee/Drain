@@ -58,6 +58,8 @@ pub struct State {
     pub hidden: Vec<str> = []
     /// The star was already asked for.
     pub star_asked: bool = false
+    /// Last version whose news were shown.
+    pub seen: str = ""
     pub settings: Settings = Settings {}
     /// Bytes that were really freed. Only a purge increases it.
     pub freed: u64 = 0
@@ -128,7 +130,8 @@ pub fn open(dir: str) -> (Store, str) needs { drain.os.Files, std.sys.Fs } fails
     }
     let path = drain.os.join(dir, "state.json")
     let notice = ""
-    let state = State {}
+    // Who opens Drain for the first time has no news to read.
+    let state = State { seen: drain.app.VERSION }
     let saved = ""
     if !drain.os.gone(path) {
         if read_json<State>(path) is .Some(s) { state = s.clone() }

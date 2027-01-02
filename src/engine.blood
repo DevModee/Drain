@@ -76,6 +76,8 @@ pub struct View {
     pub notice: str = ""
     /// Drain already freed space and never asked for a star.
     pub star: bool = false
+    /// Drain was updated and nobody saw what changed yet.
+    pub news: bool = false
 }
 
 /// A folder in a plan or in its result.
@@ -513,7 +515,13 @@ pub fn Engine.view(g: Engine) -> View needs { drain.os.Files, std.sys.Fs } {
         roots: g.store.state.roots.clone(), exclusions: g.store.state.exclusions.clone(), drives: g.drives(), settings: g.store.state.settings
         results: g.results(), held, held_bytes: bytes, freed: g.store.state.freed, notice: g.notice.clone()
         star: g.store.state.freed > 0 && !g.store.state.star_asked
+        news: g.store.state.seen != drain.app.VERSION && !g.store.state.scans.is_empty()
     }
+}
+
+pub fn Engine.news_seen(mut g: Engine) needs { drain.os.Files } fails { drain.store.Problem } {
+    g.store.state.seen = drain.app.VERSION
+    g.store.save()?
 }
 
 /// Looks in the last scan. An old or invented ID is useless.
