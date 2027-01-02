@@ -87,6 +87,13 @@ Download it from [Releases](https://github.com/DevModee/Drain/releases/latest) o
 
 Linux needs glibc 2.38 or later (Ubuntu 24.04, Fedora 39), a Vulkan driver and a tray. KDE has one, and GNOME uses the AppIndicator extension that Ubuntu includes. Without a tray, open Drain again to show the panel.
 
+On a Mac you can also install it with Homebrew, which adds `drain-cli` to your terminal:
+
+```sh
+brew tap DevModee/drain
+brew install --cask devmodee/drain/drain
+```
+
 The macOS and Linux downloads include `drain-cli`. The [guide](docs/GUIDE.md#in-a-terminal) says where it is.
 
 The macOS and Linux builds are experimental. Every push builds them, runs the tests, opens the panel and uses the terminal version on a [clean machine](.github/workflows/ci.yml), but nobody has used them daily yet. None of the downloads is signed with a paid certificate, so Windows and macOS warn you the first time.
