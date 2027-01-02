@@ -22,7 +22,7 @@ priv fn empty(s: drain.app.State, r: drain.engine.Results) -> str {
     match s.tab {
         .Clean => l.t("There is nothing to clean right now.", "No hay nada para limpiar en este momento.")
         .Grown => if r.delta is .None { l.t("Another scan is needed to know what grew.", "Hace falta otra medición para saber qué creció.") } else { l.t("Nothing grew since the previous scan.", "Nada creció desde la medición anterior.") }
-        .All => l.t("No builds, dependencies or agents were found.", "No encontré compilaciones, dependencias ni agentes.")
+        .All | .Memory => l.t("No builds, dependencies or agents were found.", "No encontré compilaciones, dependencias ni agentes.")
     }
 }
 

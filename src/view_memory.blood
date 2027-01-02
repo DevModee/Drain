@@ -1,0 +1,137 @@
+/// What development tools left in memory, and who uses the rest.
+namespace drain.view_memory
+
+pub fn figure(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
+    let l = s.lang()
+    let n = s.memory.left_count()
+    drain.look.gap(mut v, "gf", 8.0)
+    v.row("fig", ui.Box { align: .Center }) { mut v =>
+        drain.view.big(l, mut v, s.memory.left_bytes())
+    }
+    drain.look.text(mut v, "sub", if n == 0 { l.t("No program was left in memory", "No quedó ningún programa en memoria") } else { "${l.t("of memory in", "de memoria en")} ${drain.text.plural(l, n, l.t("program nobody uses", "programa que nadie usa"), l.t("programs nobody uses", "programas que nadie usa"))}" }, 12.0, drain.look.REGULAR, drain.look.SOFT)
+    drain.look.gap(mut v, "gd", 10.0)
+    let used = if s.memory.total == 0 { 0.0 } else { 1.0 - (s.memory.free.to_f64() / s.memory.total.to_f64()).to_f32() }
+    let st = v.style(ui.Style { radius: 9.0, bg: .Some(drain.look.wash(0xFFFFFF, 0.05)), pad: ui.Insets.xy(10.0, 8.0) })
+    v.col("ram", ui.Box { gap: 5.0, style: st }) { mut v =>
+        drain.look.text(mut v, "t", "RAM ${drain.text.size(l, s.memory.free)} ${l.t("free of", "libres de")} ${drain.text.size(l, s.memory.total)}", 11.5, drain.look.MEDIUM, drain.look.SOFT)
+        v.stack("bar", ui.Box { h: drain.look.fixed(4.0) }) { mut v =>
+            let track = v.style(ui.Style { radius: 2.0, bg: .Some(drain.look.wash(0xFFFFFF, 0.16)) })
+            v.rect("t", ui.Box { w: .Fill, h: .Fill, style: track })
+            let fill = v.style(ui.Style { radius: 2.0, bg: .Some(drain.look.rgb(if used > 0.9 { drain.look.HOT } else if used > 0.75 { drain.look.AMBER } else { drain.look.LAVENDER })) })
+            v.rect("f", ui.Box { w: drain.look.fixed((drain.look.IN - 20.0) * used), h: .Fill, style: fill })
+        }
+        v.decorative()
+    }
+}
+
+priv fn section(mut v: ui.View<drain.app.Msg>, key: str, title: str, text: str) {
+    drain.look.gap(mut v, "$key-a", 9.0)
+    v.col(key, ui.Box { gap: 1.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        drain.look.text(mut v, "t", title, 12.0, drain.look.SEMI, drain.look.SOFT)
+        v.describe_heading()
+        if !text.is_empty() { drain.look.para(mut v, "x", text, 11.5, drain.look.DIM) }
+    }
+    drain.look.gap(mut v, "$key-b", 3.0)
+}
+
+pub fn list(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
+    let l = s.lang()
+    let edge = v.style(ui.Style { scroll_fade_top: 10u8 })
+    v.scroll("memory", ui.Box { h: .Fill, style: edge }) { mut v =>
+        drain.look.gap(mut v, "pad", 5.0)
+        if s.closed is .Some(c) { result(l, c, mut v) }
+        let (left, unsure): (u64, u64) = (s.memory.left_count(), 0)
+        for g in s.memory.groups { if g.why == .Hidden { unsure += 1 } }
+        if left > 0 {
+            section(mut v, "s1", l.t("Left behind", "Quedaron colgados"), l.t("The program that opened them is gone.", "El programa que los abrió ya no está."))
+            for g in s.memory.groups { if g.left() { row(s, g, 1, mut v) } }
+        }
+        if unsure > 0 {
+            section(mut v, "s2", l.t("Not sure", "Sin certeza"), l.t("Opened from Git Bash, which does not say who uses them. Check before closing them.", "Abiertos desde Git Bash, que no dice quién los usa. Fijate antes de cerrarlos."))
+            for g in s.memory.groups { if g.why == .Hidden { row(s, g, 1, mut v) } }
+        }
+        let used = s.memory.used()
+        if !used.is_empty() {
+            section(mut v, "s3", l.t("In use", "En uso"), "")
+            for (g, n) in used { row(s, g, n, mut v) }
+        }
+        if s.memory.groups.is_empty() {
+            drain.look.gap(mut v, "e0", 40.0)
+            drain.look.para(mut v, "empty", l.t("No dev servers, MCP servers, test browsers or compilers are running.", "No hay servidores de desarrollo, servidores MCP, navegadores de prueba ni compiladores abiertos."), 12.5, drain.look.DIM)
+        }
+        drain.look.gap(mut v, "end", 8.0)
+    }
+}
+
+/// What came of closing them.
+priv fn result(l: drain.lang.Lang, c: drain.proc.Closed, mut v: ui.View<drain.app.Msg>) {
+    drain.look.gap(mut v, "gr", 4.0)
+    if c.count > 0 { drain.view.strip(l, mut v, "done", "${drain.text.plural(l, c.count, l.t("program closed", "programa cerrado"), l.t("programs closed", "programas cerrados"))}. ${l.t("They were using", "Ocupaban")} ${drain.text.size(l, c.bytes)}.", drain.look.MINT, .None) }
+    for i in 0..c.failed.len() {
+        let (who, why) = c.failed[i]
+        drain.look.gap(mut v, "gf-$i", 4.0)
+        drain.view.strip(l, mut v, "f-$i", "$who: ${l.say(why)}.", drain.look.HOT, .None)
+    }
+}
+
+/// Project, age and ports, in one line.
+priv fn about(s: drain.app.State, g: drain.proc.Group) -> str {
+    let l = s.lang()
+    let out = drain.text.ago(l, s.now - g.since)
+    if !g.project.is_empty() { out = "${g.project} · $out" }
+    if g.closable() {
+        if !g.ports.is_empty() { out = "$out · ${l.t("port", "puerto")} ${g.ports[0]}" }
+        return out
+    }
+    let why = g.reason(l)
+    if g.project.is_empty() { why } else { "${g.project} · $why" }
+}
+
+priv fn row(s: drain.app.State, g: drain.proc.Group, n: u64, mut v: ui.View<drain.app.Msg>) {
+    let l = s.lang()
+    let on = drain.app.has(s.chosen, g.key)
+    let category: drain.rules.Category = match g.kind { .Mcp => .Agents, .Browser => .Models, .Compiler => .Builds, _ => .Deps }
+    let st = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 5.0, right: 7.0, bottom: 5.0 }, ..(if g.closable() { drain.look.press(v.scope_id().child(g.key), 9.0) } else { ui.Style {} }) })
+    v.row(g.key, ui.Box { align: .Center, gap: 9.0, style: st }) { mut v =>
+        v.col("pick", ui.Box { w: drain.look.fixed(28.0), h: drain.look.fixed(36.0), align: .Center, justify: .Center }) { mut v => if g.closable() { drain.look.check(mut v, "c", on, drain.look.HOT) } else { drain.look.icon(mut v, "i", .Lock, 13.0, drain.look.DIM) } }
+        drain.look.chip(mut v, "k", s.logo(g.tool).big, g.tool, category)
+        v.col("t", ui.Box { gap: 1.0 }) { mut v =>
+            let a = drain.look.middle(mut v, if n > 1 { "${g.label} ×$n" } else { g.label.clone() }, 13.0, drain.look.MEDIUM, 190.0)
+            let b = drain.look.middle(mut v, about(s, g), 11.5, drain.look.REGULAR, 190.0)
+            drain.look.text(mut v, "a", a, 13.0, drain.look.MEDIUM, if g.closable() { drain.look.TEXT } else { drain.look.SOFT })
+            drain.look.text(mut v, "b", b, 11.5, drain.look.REGULAR, drain.look.DIM)
+        }
+        v.space()
+        drain.look.text(mut v, "n", drain.text.size(l, g.bytes), 13.0, drain.look.MEDIUM, if g.closable() { drain.look.TEXT } else { drain.look.DIM })
+    }
+    if !g.closable() { return }
+    v.on_click(.PickLeft(g.key.clone()))
+    v.describe_switch(on)
+    v.describe_label("${l.t("Select", "Elegir")} ${g.label} ${g.project}, ${drain.text.size(l, g.bytes)}")
+}
+
+pub fn actions(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
+    let l = s.lang()
+    let size = drain.text.size(l, s.chosen_bytes())
+    drain.look.gap(mut v, "g4", 9.0)
+    if s.sure {
+        drain.look.para(mut v, "warn", l.t("They close at once and it cannot be undone. Whatever they had not saved is lost.", "Se cierran de golpe y no se puede deshacer. Lo que no hayan guardado se pierde."), 12.0, drain.look.TEXT)
+        drain.look.gap(mut v, "g5", 8.0)
+        v.row("sure", ui.Box { gap: 9.0 }) { mut v =>
+            drain.look.button(mut v, "no", l.t("Keep them open", "Dejarlos abiertos"), .Plain, 140.0, .KeepOpen)
+            drain.look.button(mut v, "yes", "${l.t("Close", "Cerrar")} ${drain.text.plural(l, s.chosen.len(), l.t("program", "programa"), l.t("programs", "programas"))}", .Danger, 0.0, .Close)
+        }
+        return
+    }
+    v.row("act", ui.Box { h: drain.look.fixed(40.0), gap: 4.0, align: .Center }) { mut v =>
+        if s.chosen.is_empty() {
+            if s.memory.left_count() > 0 { drain.look.button(mut v, "all", l.t("Select the ones left behind", "Marcar los que quedaron colgados"), .Plain, 0.0, .PickAllLeft) }
+            else { drain.look.para(mut v, "none", l.t("Drain never closes anything on its own.", "Drain nunca cierra nada solo."), 12.0, drain.look.DIM) }
+        } else {
+            drain.look.icon_button(mut v, "none", .Close, l.t("Clear the selection", "Desmarcar todo"), drain.look.DIM, .PickNoneLeft)
+            drain.look.text(mut v, "n", drain.text.plural(l, s.chosen.len(), l.t("selected", "elegido"), l.t("selected", "elegidos")), 12.0, drain.look.REGULAR, drain.look.SOFT)
+            v.spacer("g", drain.look.fixed(10.0), drain.look.fixed(1.0))
+            drain.look.button(mut v, "go", "${l.t("Close", "Cerrar")} $size", .Primary, 0.0, .AskClose)
+        }
+    }
+}

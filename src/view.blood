@@ -105,6 +105,16 @@ priv fn home(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
     if s.loading { return }
     let .Some(r) = s.view.results else { first(s, mut v); return }
     if s.view.star { star(s, mut v) }
+    if s.tab == .Memory {
+        drain.view_memory.figure(s, mut v)
+        tabs(s, mut v)
+        drain.look.rule(mut v, "l1")
+        drain.view_memory.list(s, mut v)
+        drain.look.rule(mut v, "l2")
+        drain.view_memory.actions(s, mut v)
+        foot(s, mut v)
+        return
+    }
     figure(s, r, mut v)
     drives(s, mut v)
     tabs(s, mut v)
@@ -247,7 +257,9 @@ priv fn tabs(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
         tab(s, mut v, .Clean, l.t("To clean", "Para limpiar"))
         tab(s, mut v, .Grown, l.t("Grew", "Creció"))
         tab(s, mut v, .All, l.t("All", "Todo"))
+        if drain.proc.supported() { tab(s, mut v, .Memory, l.t("Memory", "Memoria")) }
         v.space()
+        if s.tab == .Memory { return }
         let st = v.style(ui.Style { pad: ui.Insets.xy(9.0, 0.0), ..drain.look.press(v.scope_id().child("tool"), 8.0, if s.tools_open { .Some(drain.look.wash(0xFFFFFF, 0.12)) } else { .None }) })
         v.row("tool", ui.Box { w: .Hug, h: drain.look.fixed(28.0), align: .Center, gap: 5.0, style: st }) { mut v =>
             drain.look.text(mut v, "t", if s.tool.is_empty() { l.t("Type", "Tipo") } else { s.tool.clone() }, 12.0, drain.look.MEDIUM, if s.tool.is_empty() { drain.look.DIM } else { drain.look.TEXT })

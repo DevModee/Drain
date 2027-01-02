@@ -6,7 +6,7 @@ pub enum Screen { Home, Review, Report, Held, Settings, About, News }
 
 /// What the home list shows.
 @derive(Copy, Eq, Show)
-pub enum Tab { Clean, Grown, All }
+pub enum Tab { Clean, Grown, All, Memory }
 
 @derive(Copy, Eq, Show)
 pub enum Busy { No, Planning, Moving, Purging, Restoring }
@@ -18,6 +18,10 @@ pub enum Todo {
     Autostart(bool)
     StopScan
     OpenRepo
+    /// See what is in memory now.
+    Look
+    /// Close these programs.
+    Close(Vec<str>)
 }
 
 pub enum Msg {
@@ -37,6 +41,14 @@ pub enum Msg {
     PickAll
     PickOld
     PickNone
+    /// A program left in memory, every one nobody uses, or none.
+    PickLeft(str)
+    PickAllLeft
+    PickNoneLeft
+    /// Ask before closing them, and the answer.
+    AskClose
+    KeepOpen
+    Close
     More
     PlanMove
     PlanPurge
@@ -60,6 +72,7 @@ pub enum Msg {
     Paused
     Notices
     OldNotice
+    MemoryNotice
     Threshold(bool)
     Compare(drain.store.Compare)
     Language(drain.lang.Lang)
@@ -175,6 +188,12 @@ pub struct State {
     pub art_size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
     /// Somebody asked the system for less motion.
     pub still: bool = false
+    /// What was in memory the last time it looked, and what was chosen to close.
+    pub memory: drain.proc.Look = drain.proc.Look {}
+    pub chosen: Vec<str> = []
+    /// Waiting for a yes before closing them.
+    pub sure: bool = false
+    pub closed: Option<drain.proc.Closed> = .None
 }
 
 pub fn State.lang(s: State) -> drain.lang.Lang { s.view.settings.lang }
@@ -239,6 +258,7 @@ pub fn State.back(mut s: State) -> bool {
     if s.running() { return false }
     if s.busy != .No { return true }
     if s.tools_open { s.tools_open = false; return true }
+    if s.sure && s.screen == .Home { s.sure = false; return true }
     let to: Screen = match s.screen {
         .Home => return false
         .News => { s.leave_news(); return true }
@@ -267,7 +287,14 @@ pub fn update(mut s: State, move m: Msg) {
         .Scan => s.scan()
         .StopScan => if s.scanning && !s.stopping { s.stopping = true; s.todo.push(.StopScan) }
         .StopRun => if s.running() && !s.stopping { s.stopping = true; s.todo.push(.StopScan) }
-        .Show(tab) => { s.tab = tab; s.refilter() }
+        .Show(tab) => {
+            s.tab = tab
+            s.closed = .None
+            s.sure = false
+            s.tools_open = false
+            if tab == .Memory { s.todo.push(.Look) }
+            s.refilter()
+        }
         .Drive(d) => { s.drive = if s.drive == d { "" } else { d }; s.refilter() }
         .OpenTools => { s.tools_open = !s.tools_open }
         .Tool(t) => { s.tool = t; s.tools_open = false; s.refilter() }
@@ -282,6 +309,12 @@ pub fn update(mut s: State, move m: Msg) {
         .PickAll => { for b in s.bunches { for id in s.offered(b) { let _ = s.picked.insert(id.clone()) } } }
         .PickOld => { for b in s.bunches { if s.is_old(b) { for id in s.offered(b) { let _ = s.picked.insert(id.clone()) } } } }
         .PickNone => s.picked = Set.new()
+        .PickLeft(key) => if !s.sure { flip(mut s.chosen, key) }
+        .PickAllLeft => { let keys: Vec<str> = []; for g in s.memory.groups { if g.left() { keys.push(g.key.clone()) } }; s.chosen = keys }
+        .PickNoneLeft => { s.chosen = []; s.sure = false }
+        .AskClose => { s.sure = !s.chosen.is_empty(); s.closed = .None }
+        .KeepOpen => { s.sure = false }
+        .Close => if s.sure && !s.chosen.is_empty() { s.sure = false; s.todo.push(.Close(s.chosen.clone())); s.chosen = [] }
         .More => { s.limit += PAGE }
         .PlanMove => if s.busy == .No && !s.scanning && !s.picked.is_empty() { s.busy = .Planning; s.error = ""; s.ask(.PlanMove { ids: s.picked_ids() }) }
         .PlanPurge => s.plan_purge()
@@ -324,6 +357,7 @@ pub fn update(mut s: State, move m: Msg) {
         .Paused => { let to = s.view.settings; to.paused = !to.paused; s.settings(to) }
         .Notices => { let to = s.view.settings; to.notices = !to.notices; s.settings(to) }
         .OldNotice => { let to = s.view.settings; to.old = !to.old; s.settings(to) }
+        .MemoryNotice => { let to = s.view.settings; to.memory = !to.memory; s.settings(to) }
         .Threshold(up) => {
             let to = s.view.settings
             let step: u64 = if to.threshold_gb < 10 || (to.threshold_gb == 10 && !up) { 1 } else { 5 }
@@ -343,6 +377,16 @@ pub fn update(mut s: State, move m: Msg) {
         .DismissError => { s.error = "" }
     }
 }
+
+/// What is in memory now. What is gone, or in use again, is no longer chosen.
+pub fn State.saw(mut s: State, move l: drain.proc.Look) {
+    s.memory = move l
+    s.chosen.retain({ x => for g in s.memory.groups { if g.key == x && g.closable() { break true } } else { false } })
+    if s.chosen.is_empty() { s.sure = false }
+}
+
+/// Memory and number of the programs chosen to close.
+pub fn State.chosen_bytes(s: State) -> u64 { let n: u64 = 0; for g in s.memory.groups { if has(s.chosen, g.key) { n += g.bytes } }; n }
 
 /// It asks only once, whatever the answer.
 priv fn State.no_star(mut s: State) { if s.view.star { s.view.star = false; s.ask(.StarDone) } }
@@ -458,7 +502,7 @@ priv fn State.arrange(mut s: State) {
             let key = "${e.home}|${e.drive()}|$name"
             if e.movable { s.cleanable += e.allocated; let _ = clean.insert(key.clone()) }
             let grown: i64 = if r.rows[i].delta is .Some(d) { d.bytes } else { 0 }
-            let shown = match s.tab { .Clean => e.movable, .Grown => grown > 0, .All => true }
+            let shown = match s.tab { .Clean => e.movable, .Grown => grown > 0, .All => true, .Memory => false }
             if !shown { continue }
             let ix = if at.lookup(key) is .Some(x) { x } else {
                 out.push(Bunch { key: key.clone(), name, tool: e.tool.clone(), category: e.category() })
