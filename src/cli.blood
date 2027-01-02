@@ -439,7 +439,8 @@ priv fn ps(o: Options, l: drain.lang.Lang, p: drain.term.Paint) -> u8 needs { dr
     if list.is_empty() { out(l.t("No dev servers, MCP servers, test browsers or compilers are running.", "No hay servidores de desarrollo, servidores MCP, navegadores de prueba ni compiladores abiertos.")); return OK }
     rows(list, l, p, now())
     let n = look.left_count()
-    out("\n${p.ink(drain.text.size(l, look.left_bytes()), .Plain, true)} ${l.t("in", "en")} ${drain.text.plural(l, n, l.t("program nobody uses", "programa que nadie usa"), l.t("programs nobody uses", "programas que nadie usa"))}. RAM: ${drain.text.size(l, look.free)} ${l.t("free of", "libres de")} ${drain.text.size(l, look.total)}.")
+    let sum = if n == 0 { l.t("No program was left in memory", "No quedó ningún programa en memoria") } else { "${p.ink(drain.text.size(l, look.left_bytes()), .Plain, true)} ${l.t("in", "en")} ${drain.text.plural(l, n, l.t("program nobody uses", "programa que nadie usa"), l.t("programs nobody uses", "programas que nadie usa"))}" }
+    out("\n$sum. RAM: ${drain.text.size(l, look.free)} ${l.t("free of", "libres de")} ${drain.text.size(l, look.total)}.")
     OK
 }
 

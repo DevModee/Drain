@@ -711,7 +711,7 @@ priv fn memory(mut l: Live, mut v: tui.View<Msg>, w: u64, room: u64) {
     for _ in std.num.max(to - from, if n == 0 { 1 } else { 0 })..room { plain(mut v, "") }
     plain(mut v, "")
     let left = l.s.memory.left_count()
-    let sum = "${drain.text.size(g, l.s.memory.left_bytes())} ${g.t("in", "en")} ${drain.text.plural(g, left, g.t("program nobody uses", "programa que nadie usa"), g.t("programs nobody uses", "programas que nadie usa"))}"
+    let sum = if left == 0 { g.t("No program was left in memory", "No quedó ningún programa en memoria") } else { "${drain.text.size(g, l.s.memory.left_bytes())} ${g.t("in", "en")} ${drain.text.plural(g, left, g.t("program nobody uses", "programa que nadie usa"), g.t("programs nobody uses", "programas que nadie usa"))}" }
     let lines: Vec<Vec<drain.term.Bit>> = [[], [drain.term.bit(if l.at < n { "${l.s.memory.groups[l.at].reason(g)}." } else { "" }, .Dim)], [drain.term.bit(sum, if left > 0 { .Warn } else { .Dim }), drain.term.bit("   RAM ${drain.text.size(g, l.s.memory.free)} ${g.t("free of", "libres de")} ${drain.text.size(g, l.s.memory.total)}", .Dim)]]
     if l.s.closed is .Some(c) {
         lines[0] = [drain.term.bit("${drain.text.plural(g, c.count, g.t("program closed", "programa cerrado"), g.t("programs closed", "programas cerrados"))}. ${g.t("They were using", "Ocupaban")} ${drain.text.size(g, c.bytes)}.", .Good)]
