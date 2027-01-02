@@ -307,7 +307,9 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
             if drain.shell.picked() is .Some(path) { want.send(path, jobs) }
         }
         // What is in memory changes on its own. Nobody moves the list under somebody who is answering.
-        if l.open && l.s.tab == .Memory && l.s.screen == .Home && !l.s.sure && ms - looked_at >= LOOK_MS { l.s.todo.push(.Look); looked_at = ms; dirty = true }
+        if l.open && l.s.tab == .Memory && l.s.screen == .Home && !l.s.sure && ms - looked_at >= LOOK_MS { l.s.todo.push(.Look); looked_at = ms }
+        // What it answers has to be seen.
+        if !l.s.todo.is_empty() { dirty = true }
         l.work(jobs, cancel)
         if !l.s.running() { told = false }
         else if !l.open && !told {
