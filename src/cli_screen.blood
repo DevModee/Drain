@@ -4,12 +4,16 @@ namespace drain.cli_screen
 
 /// Time between two frames while something turns.
 const FRAME_NS: u64 = 90_000_000
+/// The same for the news. A terminal writes every character again.
+const BEAT_MS: u64 = 60
 
 pub enum Msg {
     News(drain.work.Event)
     Tick
     /// Somebody clicked a line of the list.
     Line(u64)
+    /// The next frame of the news.
+    Beat
 }
 
 /// What a folder is being written for.
@@ -34,6 +38,10 @@ pub struct Live {
     pub want: Option<Want> = .None
     pub text: str = ""
     pub note: str = ""
+    /// The next frame of the news is already on its way.
+    pub beating: bool = false
+    /// What was asked about the memory. `look` answers it.
+    pub later: Vec<drain.app.Todo> = []
 }
 
 pub layer Quiet: drain.work.Bell {
@@ -43,10 +51,11 @@ pub layer Quiet: drain.work.Bell {
 
 priv fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
 
-pub fn open(c: drain.engine.Config, lang: str) -> u8 needs { drain.os.Files, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
+pub fn open(c: drain.engine.Config, lang: str) -> u8 needs { drain.os.Files, drain.proc.Procs, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
     let l = Live { s: drain.app.State { now: now() }, home: c.home.clone(), lang: if lang == "es" { .Some(.Spanish) } else if lang == "en" { .Some(.English) } else { .None } }
     let caps = terminal.caps_from_env()
-    if std.os.target() is .Windows && (std.sys.Env.var("NO_COLOR") ?? "").is_empty() && drain.os.colors(1) { caps.color = .Truecolor }
+    l.s.still = caps.color == .Mono
+    if std.os.target() is .Windows && (std.sys.Env.var("NO_COLOR") ?? "").is_empty() && drain.os.colors(1) { caps.color = .Truecolor; l.s.still = false }
     let set = tui.RunConfig { title: "Drain" }
     let rt = tui.Runtime.new<Msg>(80, 24, .Dark, caps, set)
     let bell = terminal.WakeChannel.open()
@@ -56,23 +65,28 @@ pub fn open(c: drain.engine.Config, lang: str) -> u8 needs { drain.os.Files, std
     let events = std.sync.Channel.unbounded<drain.work.Event>()
     let cancel = std.sync.Atomic.new(0u32)
     let tally = std.sync.Atomic.new(0u64)
+    let beat = std.sync.Channel.unbounded<u64>()
     let status = 0i32
     scope {
         let worker = fork { provide { Quiet } { drain.work.run(c, jobs, events, cancel, tally) }; events.close() }
         let carrier = fork { carry(events, inbox, waker) }
+        let drum = fork { keep_time(beat, inbox, waker) }
         status = tui.run(mut rt, mut l, set, bell, inbox
             { mut l, mut v => draw(mut l, mut v) }
-            { mut l, move m => l.take(move m, jobs, cancel, tally, now()) }
-            { mut l, ev, rx => l.hear(ev, rx, jobs, cancel) }
+            { mut l, move m => let to = l.take(move m, jobs, cancel, tally, now()); l.follow(beat); l.look(); to }
+            { mut l, ev, rx => let to = l.hear(ev, rx, jobs, cancel); l.follow(beat); l.look(); to }
         )
         cancel.store(1, .Relaxed)
         jobs.close()
+        beat.close()
+        drum.join_ok()
         worker.join_ok()
         carrier.join_ok()
     }
     inbox.release()
     jobs.release()
     events.release()
+    beat.release()
     terminal.WakeChannel.close(move bell)
     if status == 0 { 0 } else { std.sys.Stdio.eprintln("The terminal could not be opened. The commands work anyway: drain-cli --help"); 1 }
 }
@@ -95,7 +109,23 @@ priv fn carry(events: std.sync.Channel<drain.work.Event>, inbox: std.sync.Channe
     }
 }
 
+/// Sends one frame of the news for each time it is asked.
+priv fn keep_time(beat: std.sync.Channel<u64>, inbox: std.sync.Channel<Msg>, waker: terminal.Waker) needs { std.sys.Clock, terminal.TermWakeSys } {
+    while true {
+        let ms = try { beat.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+        let _ = inbox.send(.Beat)
+        let _ = waker.wake()
+    }
+}
+
 // What happens
+
+/// Asks for another frame if something of the news still moves.
+priv fn Live.follow(mut l: Live, beat: std.sync.Channel<u64>) {
+    if l.beating || !l.s.showing() || l.s.stage.pace() == 0 { return }
+    l.beating = beat.send(std.num.max(BEAT_MS, l.s.stage.pace())) is .Ok(_)
+}
 
 /// Takes care of what the state left pending.
 pub fn Live.work(mut l: Live, jobs: std.sync.Channel<drain.work.Job>, cancel: std.sync.Atomic<u32>) {
@@ -109,8 +139,19 @@ pub fn Live.work(mut l: Live, jobs: std.sync.Channel<drain.work.Job>, cancel: st
             .PickRoot(kind) => { l.want = .Some(.Root(kind)); l.text = "" }
             .PickExclusion => { l.want = .Some(.Hide); l.text = "" }
             .OpenRepo | .Autostart(_) => {}
+            .Look => l.later.push(.Look)
+            .Close(keys) => l.later.push(.Close(keys.clone()))
         }
     }
+}
+
+/// Looks at the memory, or closes what was chosen there.
+priv fn Live.look(mut l: Live) needs { drain.proc.Procs, std.sys.Clock } {
+    for t in std.mem.take(mut l.later) {
+        if t is .Close(keys) { l.s.closed = .Some(drain.proc.stop(keys, now())) }
+        l.s.saw(drain.proc.look(now()))
+    }
+    l.settle()
 }
 
 pub fn Live.take(mut l: Live, move m: Msg, jobs: std.sync.Channel<drain.work.Job>, cancel: std.sync.Atomic<u32>, tally: std.sync.Atomic<u64>, at: i64) -> tui.Action {
@@ -125,6 +166,13 @@ pub fn Live.take(mut l: Live, move m: Msg, jobs: std.sync.Channel<drain.work.Job
             if e is .Notice { text } { l.note = text.clone() }
             let _ = l.s.take(move e)
             if l.lang is .Some(x) { l.s.view.settings.lang = x }
+        }
+        .Beat => {
+            l.beating = false
+            if !l.s.showing() { return .None }
+            l.s.tick(std.num.max(BEAT_MS, l.s.stage.pace()).to_f32() / 1000.0)
+            // Here the list comes back at once, without the second half of the sweep.
+            if l.s.screen != .News { l.s.stage.leaving = -1.0 }
         }
         .Line(i) => if l.at == i { l.toggle() } else { l.at = i }
     }
@@ -146,12 +194,12 @@ pub fn Live.spots(l: Live) -> Vec<Spot> {
 /// How many lines the cursor can visit on this screen.
 priv fn Live.lines(l: Live) -> u64 {
     match l.s.screen {
-        .Home => l.spots().len()
+        .Home => if l.s.tab == .Memory { l.s.memory.groups.len() } else { l.spots().len() }
         .Held => l.s.view.held.len()
         .Settings => l.choices().len()
         .Review => if l.s.plan is .Some(p) { p.items.len() } else { 0 }
         .Report => if l.s.report is .Some(r) { r.done.len() + r.skipped.len() } else { 0 }
-        .About => 0
+        .About | .News => 0
     }
 }
 
@@ -172,6 +220,12 @@ priv fn Live.toggle(mut l: Live) {
         return
     }
     if l.s.screen != .Home { return }
+    if l.s.tab == .Memory {
+        if l.at >= l.s.memory.groups.len() { return }
+        let g = l.s.memory.groups[l.at]
+        if g.closable() { l.tell(.PickLeft(g.key.clone())) } else { l.note = "${g.reason(l.s.lang())}." }
+        return
+    }
     let spots = l.spots()
     if l.at >= spots.len() { return }
     let b = l.s.bunches[spots[l.at].bunch].key.clone()
@@ -272,9 +326,16 @@ priv fn Live.press(mut l: Live, code: u32, mods: u8, jobs: std.sync.Channel<drai
             .Held => l.at_held(code)
             .Settings => if code == terminal.KEY_ENTER || code == ' ' { l.choose(false) } else if code == 'x' || code == terminal.KEY_DELETE { l.choose(true) } else if code == terminal.KEY_ESCAPE { l.tell(.Back) }
             .About => l.tell(.Back)
+            .News => if code == terminal.KEY_RIGHT || code == 'l' { l.version(true) } else if code == terminal.KEY_LEFT { l.version(false) } else if code == terminal.KEY_ENTER || code == ' ' || code == terminal.KEY_ESCAPE { l.tell(.Back) }
         }
     }
     .Redraw
+}
+
+/// An older version in the news, or a newer one.
+priv fn Live.version(mut l: Live, older: bool) {
+    let n = drain.news.releases(.English).len()
+    if older && l.s.release + 1 < n { l.tell(.Release(l.s.release + 1)) } else if !older && l.s.release > 0 { l.tell(.Release(l.s.release - 1)) }
 }
 
 /// A move or a deletion finishes the folder it has in hand before closing.
@@ -285,7 +346,36 @@ priv fn Live.leave(mut l: Live) -> tui.Action {
     .Redraw
 }
 
+/// The tabs, in the order they are seen.
+priv fn kinds() -> Vec<drain.app.Tab> {
+    let all: Vec<drain.app.Tab> = [.Clean, .Grown, .All]
+    if drain.proc.supported() { all.push(.Memory) }
+    all
+}
+
+priv fn Live.next_tab(mut l: Live) {
+    let all = kinds()
+    for i in 0..all.len() { if all[i] == l.s.tab { l.tell(.Show(all[(i + 1) % all.len()])); return } }
+}
+
+/// Closing asks first, and only Enter says yes.
+priv fn Live.at_memory(mut l: Live, code: u32) -> bool {
+    if l.s.sure {
+        if code == terminal.KEY_ENTER { l.tell(.Close) } else if code == terminal.KEY_ESCAPE || code == 'n' { l.tell(.KeepOpen) }
+        return true
+    }
+    if code == ' ' || code == terminal.KEY_ENTER { l.toggle() }
+    else if code == 'a' { l.tell(.PickAllLeft) }
+    else if code == 'n' || (code == terminal.KEY_ESCAPE && !l.s.chosen.is_empty()) { l.tell(.PickNoneLeft) }
+    else if code == 'c' { l.tell(.AskClose) }
+    else if code == 's' { l.tell(.Show(.Memory)) }
+    else if code == terminal.KEY_ESCAPE { l.tell(.Show(.Clean)) }
+    else { return code == 'o' || code == 't' || code == 'd' || code == 'x' }
+    true
+}
+
 priv fn Live.at_home(mut l: Live, code: u32) {
+    if l.s.tab == .Memory && l.at_memory(code) { return }
     if code == ' ' { l.toggle() }
     else if code == terminal.KEY_ENTER {
         let spots = l.spots()
@@ -293,8 +383,8 @@ priv fn Live.at_home(mut l: Live, code: u32) {
     }
     else if code == terminal.KEY_RIGHT || code == 'l' { l.expand(true) }
     else if code == terminal.KEY_LEFT { l.expand(false) }
-    else if code == terminal.KEY_TAB { l.tell(.Show(match l.s.tab { .Clean => .Grown, .Grown => .All, .All => .Clean })) }
-    else if code == '1' { l.tell(.Show(.Clean)) } else if code == '2' { l.tell(.Show(.Grown)) } else if code == '3' { l.tell(.Show(.All)) }
+    else if code == terminal.KEY_TAB { l.next_tab() }
+    else if code == '1' { l.tell(.Show(.Clean)) } else if code == '2' { l.tell(.Show(.Grown)) } else if code == '3' { l.tell(.Show(.All)) } else if code == '4' && drain.proc.supported() { l.tell(.Show(.Memory)) }
     else if code == 't' { let names: Vec<str> = []; for (t, _) in l.s.tools() { names.push(t.clone()) }; l.tell(.Tool(next(names, l.s.tool))) }
     else if code == 'd' {
         let names: Vec<str> = []
@@ -310,6 +400,7 @@ priv fn Live.at_home(mut l: Live, code: u32) {
     else if code == 's' { l.tell(.Scan) }
     else if code == 'h' { l.tell(.Go(.Held)) }
     else if code == ',' { l.tell(.Go(.Settings)) }
+    else if code == 'w' { l.tell(.Go(.News)) }
     else if code == 'x' {
         let spots = l.spots()
         if l.at < spots.len() && spots[l.at].part is .Some(r) && l.row(r) is .Some(row) { l.tell(.Exclude(row.id.clone())) }
@@ -413,10 +504,65 @@ pub fn draw(mut l: Live, mut v: tui.View<Msg>) {
                 .Report => report(mut l, mut v, wide, h)
                 .Held => held(mut l, mut v, wide, h)
                 .Settings => settings(mut l, mut v, wide, h)
+                .News => news(l, mut v, wide, h)
             }
         }
     }
     if l.help { help(l, mut v, w) }
+}
+
+/// The picture of the panel in characters: `rows` lines with the version in half blocks.
+pub fn picture(version: str, stage: drain.news.Stage, cols: u64, rows: u64, whole: u64) -> Vec<Vec<drain.term.Bit>> {
+    let side = std.num.min(rows.to_f32() * 0.86, cols.to_f32() / 7.0)
+    let unit = drain.news.REST / rows.to_f32()
+    let pose = stage.pose(whole.to_f32() * unit)
+    let on: Vec<bool> = Vec.filled(cols * whole * 2, false)
+    for at in drain.dither.draw(version, cols, side, side * 0.17, rows.to_f32() - side * 0.8 + 0.5) {
+        if drain.dither.place(at, cols.to_f32(), pose) is .Some((x, y, _)) && x >= 0.0 && y >= 0.0 && x < cols.to_f32() && y < (whole * 2).to_f32() { on[y.to_u64() * cols + x.to_u64()] = true }
+    }
+    let out: Vec<Vec<drain.term.Bit>> = []
+    for y in 0..whole {
+        let bits: Vec<drain.term.Bit> = []
+        let (run, lit) = ("", false)
+        let tone: drain.term.Tone = .Art(std.num.min(y.to_f32() / rows.to_f32(), 0.99))
+        for x in 0..cols {
+            let (up, down) = (on[y * 2 * cols + x], on[(y * 2 + 1) * cols + x])
+            let digit = (up || down) && stage.leaving < 0.0
+            if digit != lit && !run.is_empty() { bits.push(drain.term.bit(run, if lit { .Plain } else { tone }, lit)); run = "" }
+            lit = digit
+            if digit { run.push(if up && down { "█" } else if up { "▀" } else { "▄" }); continue }
+            let (px, py) = (x.to_f32() * drain.dither.COLS / cols.to_f32(), y.to_f32() * unit)
+            let left = drain.dither.solid(px, py, pose)
+            let light = if left <= 0.0 { 0.0 } else { drain.dither.glow(px, py, pose) * std.num.min(left * 1.4, 1.0) }
+            run.push(drain.term.shade(light))
+        }
+        bits.push(drain.term.bit(run, if lit { .Plain } else { tone }, lit))
+        out.push(bits)
+    }
+    out
+}
+
+/// What changed in each version, below its number.
+priv fn news(l: Live, mut v: tui.View<Msg>, w: u64, h: u64) {
+    let g = l.s.lang()
+    let all = drain.news.releases(g)
+    let r = all[l.s.release]
+    let rows = std.num.clamp(h * 2 / 5, 7, 14)
+    if l.s.stage.leaving >= 0.0 { for bits in picture(r.version, l.s.stage, w, rows, h) { say(mut v, bits) }; return }
+    for bits in picture(r.version, l.s.stage, w, rows, rows) { say(mut v, bits) }
+    plain(mut v, "")
+    let names: Vec<drain.term.Bit> = [drain.term.bit("${g.t("What's new", "Novedades")}   ", .Hot, true)]
+    for i in 0..all.len() { let on = i == l.s.release; names.push(drain.term.bit(if on { "[${all[i].version}]" } else { " ${all[i].version} " }, if on { .Warn } else { .Dim }, on)) }
+    say(mut v, names)
+    plain(mut v, "")
+    v.col(width: .Fill, height: .Fill) { v =>
+        for c in r.changes {
+            plain(mut v, c.title, .Plain, true)
+            para(mut v, c.text, .Dim)
+            if h >= 30 { plain(mut v, "") }
+        }
+    }
+    foot(l, mut v, [("← →", g.t("other versions", "otras versiones")), ("enter", g.t("continue", "continuar")), ("q", g.t("close", "cerrar"))])
 }
 
 /// First line in sight for the cursor to stay on the screen.
@@ -505,7 +651,8 @@ priv fn home(mut l: Live, mut v: tui.View<Msg>, w: u64, h: u64) {
     let g = l.s.lang()
     let used = head(l, r, mut v, w, h)
     let tabs: Vec<drain.term.Bit> = []
-    for (tab, name) in [(drain.app.Tab.Clean, g.t("To clean", "Para limpiar")), (drain.app.Tab.Grown, g.t("Grew", "Creció")), (drain.app.Tab.All, g.t("All", "Todo"))] {
+    for tab in kinds() {
+        let name = match tab { .Clean => g.t("To clean", "Para limpiar"), .Grown => g.t("Grew", "Creció"), .All => g.t("All", "Todo"), .Memory => g.t("Memory", "Memoria") }
         let on = tab == l.s.tab
         tabs.push(drain.term.bit(if on { "[$name] " } else { " $name  " }, if on { .Hot } else { .Dim }, on))
     }
@@ -514,6 +661,7 @@ priv fn home(mut l: Live, mut v: tui.View<Msg>, w: u64, h: u64) {
     if l.s.scanning { tabs.push(drain.term.bit("  ${drain.cli.doing(l.s.progress, g)}", .Warn)) }
     say(mut v, tabs)
     plain(mut v, drain.term.left("", 0))
+    if l.s.tab == .Memory { memory(mut l, mut v, w, h - used - 6 - about(h)); return }
     let spots = l.spots()
     let room = h - used - 6 - about(h)
     let (from, to) = l.window(spots.len(), room)
@@ -535,6 +683,46 @@ priv fn home(mut l: Live, mut v: tui.View<Msg>, w: u64, h: u64) {
     keys.push(("s", g.t("scan", "buscar")))
     keys.push(("?", g.t("help", "ayuda")))
     keys.push(("q", g.t("close", "cerrar")))
+    foot(l, mut v, keys)
+}
+
+/// What development tools left in memory. Below, what the one with the cursor is.
+priv fn memory(mut l: Live, mut v: tui.View<Msg>, w: u64, room: u64) {
+    let g = l.s.lang()
+    let n = l.s.memory.groups.len()
+    let (from, to) = l.window(n, room)
+    let age: u64 = if w >= 66 { 15 } else { 0 }
+    let free = w - 14 - age
+    let name = std.num.min(free / 2, 34)
+    for i in from..to {
+        let x = l.s.memory.groups[i]
+        let on = drain.app.has(l.s.chosen, x.key)
+        let what = if x.left() { x.project.clone() } else if x.project.is_empty() { x.reason(g) } else { "${x.project} · ${x.reason(g)}" }
+        let bits: Vec<drain.term.Bit> = [
+            if x.closable() { mark(on, false) } else { drain.term.bit(" ·  ", .Dim) }
+            drain.term.bit("${drain.term.left(x.label, name - 1)} ", if x.closable() { .Plain } else { .Dim }, on)
+            drain.term.bit("${drain.term.left(what, free - name - 1)} ", .Dim)
+        ]
+        if age > 0 { bits.push(drain.term.bit(drain.term.left(drain.text.ago(g, l.s.now - x.since), age), if x.left() { .Warn } else { .Dim })) }
+        bits.push(drain.term.bit(drain.term.right(drain.text.size(g, x.bytes), 10), if x.closable() { .Plain } else { .Dim }, x.closable()))
+        entry(mut v, i, i == l.at, bits)
+    }
+    if n == 0 { plain(mut v, g.t("No dev servers, MCP servers, test browsers or compilers are running.", "No hay servidores de desarrollo, servidores MCP, navegadores de prueba ni compiladores abiertos."), .Dim) }
+    for _ in std.num.max(to - from, if n == 0 { 1 } else { 0 })..room { plain(mut v, "") }
+    plain(mut v, "")
+    let left = l.s.memory.left_count()
+    let sum = "${drain.text.size(g, l.s.memory.left_bytes())} ${g.t("in", "en")} ${drain.text.plural(g, left, g.t("program nobody uses", "programa que nadie usa"), g.t("programs nobody uses", "programas que nadie usa"))}"
+    let lines: Vec<Vec<drain.term.Bit>> = [[], [drain.term.bit(if l.at < n { "${l.s.memory.groups[l.at].reason(g)}." } else { "" }, .Dim)], [drain.term.bit(sum, if left > 0 { .Warn } else { .Dim }), drain.term.bit("   RAM ${drain.text.size(g, l.s.memory.free)} ${g.t("free of", "libres de")} ${drain.text.size(g, l.s.memory.total)}", .Dim)]]
+    if l.s.closed is .Some(c) {
+        lines[0] = [drain.term.bit("${drain.text.plural(g, c.count, g.t("program closed", "programa cerrado"), g.t("programs closed", "programas cerrados"))}. ${g.t("They were using", "Ocupaban")} ${drain.text.size(g, c.bytes)}.", .Good)]
+        for (who, why) in c.failed { lines[1] = [drain.term.bit("$who: ${g.say(why)}.", .Bad)] }
+    }
+    if l.s.sure { lines[0] = [drain.term.bit(g.t("They close at once and it cannot be undone. Whatever they had not saved is lost.", "Se cierran de golpe y no se puede deshacer. Lo que no hayan guardado se pierde."), .Bad)] }
+    if l.s.sure && about(v.height().to_u64()) == 1 { lines[2] = lines[0].clone() }
+    for i in 3 - about(v.height().to_u64())..3 { say(mut v, lines[i]) }
+    let keys: Vec<(str, str)> = if l.s.sure { [("enter", "${g.t("close", "cerrar")} ${drain.text.plural(g, l.s.chosen.len(), g.t("program", "programa"), g.t("programs", "programas"))}"), ("esc", g.t("keep them open", "dejarlos abiertos"))] }
+        else if !l.s.chosen.is_empty() { [("c", "${g.t("close", "cerrar")} ${drain.text.size(g, l.s.chosen_bytes())}"), ("n", g.t("clear", "desmarcar")), (g.t("space", "espacio"), g.t("select", "marcar"))] }
+        else { [(g.t("space", "espacio"), g.t("select", "marcar")), ("a", g.t("all nobody uses", "los que nadie usa")), ("s", g.t("look again", "mirar de nuevo")), ("tab", g.t("other lists", "otras listas")), ("q", g.t("close", "cerrar"))] }
     foot(l, mut v, keys)
 }
 
@@ -732,11 +920,12 @@ priv fn help(l: Live, mut v: tui.View<Msg>, w: u64) {
         ("o", g.t("select projects untouched for ${drain.engine.OLD_DAYS}+ days", "marcar proyectos sin tocar hace más de ${drain.engine.OLD_DAYS} días"))
         ("c", g.t("clean: it shows what it will move first", "limpiar: antes muestra qué va a mover"))
         ("h", g.t("quarantine: restore, or delete for good", "cuarentena: restaurar o borrar para siempre"))
-        ("tab, 1 2 3", g.t("to clean, grew, all", "para limpiar, creció, todo"))
+        if drain.proc.supported() { ("tab, 1 2 3 4", g.t("to clean, grew, all, left in memory", "para limpiar, creció, todo, en memoria")) } else { ("tab, 1 2 3", g.t("to clean, grew, all", "para limpiar, creció, todo")) }
         ("t, d", g.t("filter by type or drive", "filtrar por tipo o disco"))
         ("x", g.t("do not show this folder again", "no mostrar más esta carpeta"))
         ("s", g.t("scan again", "buscar de nuevo"))
         (",", g.t("settings: language and folders", "ajustes: idioma y carpetas"))
+        ("w", g.t("what's new", "novedades"))
         ("q", g.t("close", "cerrar"))
     ]
     tui.kit.modal(mut v, "help", g.t("Keys", "Teclas"), .{ width: .Fixed(std.num.min(w - 4, 66).to_u16()) }) { v =>
