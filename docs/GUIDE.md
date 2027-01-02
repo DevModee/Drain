@@ -65,6 +65,24 @@ Both steps go on if you close the panel. The tray icon says how much is left and
 
 After cleaning, the next build takes longer. Reinstall the dependencies of a project before using it again.
 
+## Programs left in memory
+
+Only on Windows for now. Dev servers, MCP servers, test browsers and compilers can stay open after the terminal or the agent that started them is gone. The **Memory** tab lists them with their project, their age and the RAM they use.
+
+- **Left behind**: the program that opened them is gone, they have no window, nothing is connected to them and they are more than two minutes old.
+- **Not sure**: they were opened from Git Bash, which does not say who uses them. Check before closing them.
+- **In use**: somebody still has them open. Drain says who and does not let you close them.
+
+Nothing starts selected and Drain never closes anything on its own. Closing asks for confirmation, is immediate and cannot be undone: whatever the program had not saved is lost. Right before closing each one, Drain checks that it is still the same program and that it is still left behind.
+
+Drain looks at known development tools only. Your browser, your editor, your agents and your installed apps are not in the list, even if they use a lot of memory. To tell which project a program belongs to, Drain reads its command line, and never shows or stores it.
+
+To hear about it, turn on "Tell me about programs left in memory" in Settings. It is off by default, starts at 1 GB and comes once a day at most.
+
+## What's new
+
+After an update, Drain opens once on what changed. You can open it again from the tray menu or from Settings, and the arrows move between versions.
+
 ## In a terminal
 
 `drain-cli` does the same without the tray app.
@@ -73,7 +91,7 @@ After cleaning, the next build takes longer. Reinstall the dependencies of a pro
 - macOS: it is inside the app. To call it from anywhere: `sudo ln -s /Applications/Drain.app/Contents/MacOS/drain-cli /usr/local/bin/drain-cli`.
 - Linux: `install.sh` leaves it in `~/.local/bin`.
 
-Without a command it opens a screen with the list. Arrows move, space selects, enter opens a project, `o` selects the old ones, `c` cleans, `h` shows the quarantine, `?` lists every key and `q` closes. Cleaning shows a review first, and deleting for good asks you to press space and then enter.
+Without a command it opens a screen with the list. Arrows move, space selects, enter opens a project, `o` selects the old ones, `c` cleans, `h` shows the quarantine, `4` the programs left in memory, `w` what's new, `?` lists every key and `q` closes. Cleaning shows a review first, and deleting for good asks you to press space and then enter.
 
 | Command | What it does |
 | --- | --- |
@@ -84,14 +102,17 @@ Without a command it opens a screen with the list. Arrows move, space selects, e
 | `held` | What is in quarantine |
 | `restore WHAT` | Put it back. `--aside` restores next to the folder that took its place |
 | `free WHAT` | Delete it from quarantine for good |
+| `ps` | Programs left in memory, on Windows |
+| `stop WHAT` | Close them: a number from `ps`, a name, a project or `--all` |
+| `news` | What changed in this version. `--all` shows every one |
 
-WHAT is a project, a folder or an ID from the list. You can also use `--all` or `--tool Rust` for one kind. `list` and `clean` take `--old` too, for projects untouched for 30 days. `clean --all` leaves models out, and so does `--old`.
+WHAT is a project, a folder or an ID from the list. You can also use `--all` or `--tool Rust` for one kind. `list` and `clean` take `--old` too, for projects untouched for 30 days. `clean --all` leaves models out, and so does `--old`. `stop --all` closes only the ones left behind, not the unsure ones.
 
 **Scripts and agents.** With `--json` the answer is JSON, always in English, with sizes in bytes and dates in milliseconds since 1970. This is `list --json`, cut to one folder:
 
 ```json
 {
-  "version": "0.4.1",
+  "version": "0.5.0",
   "scanned_at": 1798846799000,
   "partial": false,
   "cleanable_bytes": 3693084672,
@@ -117,7 +138,7 @@ WHAT is a project, a folder or an ID from the list. You can also use `--all` or 
 }
 ```
 
-`clean` and `free` never run in a script without `--yes`. Without it, they print what they would do and end with code 3. The other codes are 0 when it is done, 1 when something failed, 2 for a command it does not understand and 4 when another Drain is working.
+`clean`, `free` and `stop` never run in a script without `--yes`. Without it, they print what they would do and end with code 3. The other codes are 0 when it is done, 1 when something failed, 2 for a command it does not understand and 4 when another Drain is working.
 
 The tray app and the terminal share the list, the settings and the quarantine. While one moves or deletes folders, the other waits a couple of seconds and then tells you to try again.
 

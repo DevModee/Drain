@@ -65,6 +65,24 @@ Los dos pasos siguen si cerrás el panel. El icono de la bandeja dice cuánto fa
 
 Después de limpiar, la próxima compilación tarda más. Si sacaste dependencias, reinstalalas antes de volver a usar el proyecto.
 
+## Programas que quedan en memoria
+
+Por ahora solo en Windows. Los servidores de desarrollo, los servidores MCP, los navegadores de prueba y los compiladores pueden seguir abiertos cuando la terminal o el agente que los abrió ya no está. La pestaña **Memoria** los muestra con su proyecto, su antigüedad y la RAM que ocupan.
+
+- **Quedaron colgados**: el programa que los abrió ya no está, no tienen ventana, nadie está conectado a ellos y llevan más de dos minutos abiertos.
+- **Sin certeza**: se abrieron desde Git Bash, que no dice quién los usa. Fijate antes de cerrarlos.
+- **En uso**: alguien los tiene abiertos. Drain dice quién y no deja cerrarlos.
+
+Nada viene marcado y Drain nunca cierra nada solo. Cerrar pide confirmación, es inmediato y no se puede deshacer: lo que el programa no haya guardado se pierde. Justo antes de cerrar cada uno, Drain revisa que siga siendo el mismo programa y que siga colgado.
+
+Drain solo mira herramientas de desarrollo conocidas. Tu navegador, tu editor, tus agentes y tus programas instalados no aparecen en la lista, aunque ocupen mucha memoria. Para saber de qué proyecto es un programa, Drain lee su línea de comandos, y nunca la muestra ni la guarda.
+
+Si querés que te avise, prendé «Avisar si quedan programas en memoria» en Ajustes. Viene apagado, avisa desde 1 GB y como mucho una vez por día.
+
+## Novedades
+
+Después de actualizar, Drain se abre una vez en lo que cambió. Podés volver a verlo desde el menú de la bandeja o desde Ajustes, y las flechas cambian de versión.
+
 ## En la terminal
 
 `drain-cli` hace lo mismo sin la app de la bandeja.
@@ -73,7 +91,7 @@ Después de limpiar, la próxima compilación tarda más. Si sacaste dependencia
 - macOS: está dentro de la app. Para llamarlo desde cualquier lado: `sudo ln -s /Applications/Drain.app/Contents/MacOS/drain-cli /usr/local/bin/drain-cli`.
 - Linux: `install.sh` lo deja en `~/.local/bin`.
 
-Sin comando abre una pantalla con la lista. Las flechas mueven, espacio marca, enter abre un proyecto, `o` marca los viejos, `c` limpia, `h` muestra la cuarentena, `?` muestra todas las teclas y `q` cierra. Limpiar muestra antes una revisión, y borrar para siempre pide espacio y después enter.
+Sin comando abre una pantalla con la lista. Las flechas mueven, espacio marca, enter abre un proyecto, `o` marca los viejos, `c` limpia, `h` muestra la cuarentena, `4` los programas en memoria, `w` las novedades, `?` muestra todas las teclas y `q` cierra. Limpiar muestra antes una revisión, y borrar para siempre pide espacio y después enter.
 
 | Comando | Qué hace |
 | --- | --- |
@@ -84,14 +102,17 @@ Sin comando abre una pantalla con la lista. Las flechas mueven, espacio marca, e
 | `held` | Lo que está en cuarentena |
 | `restore QUÉ` | Lo devuelve. `--aside` lo deja al lado de la carpeta que ocupó su lugar |
 | `free QUÉ` | Lo borra de la cuarentena para siempre |
+| `ps` | Programas que quedaron en memoria, en Windows |
+| `stop QUÉ` | Los cierra: un número de `ps`, un nombre, un proyecto o `--all` |
+| `news` | Lo nuevo de esta versión. `--all` muestra todas |
 
-QUÉ es un proyecto, una carpeta o un ID de la lista. También sirven `--all`, o `--tool Rust` para un solo tipo. `list` y `clean` aceptan además `--old`, para los proyectos sin tocar hace 30 días. `clean --all` no incluye los modelos, y `--old` tampoco.
+QUÉ es un proyecto, una carpeta o un ID de la lista. También sirven `--all`, o `--tool Rust` para un solo tipo. `list` y `clean` aceptan además `--old`, para los proyectos sin tocar hace 30 días. `clean --all` no incluye los modelos, y `--old` tampoco. `stop --all` cierra solo los que quedaron colgados, no los dudosos.
 
 **Scripts y agentes.** Con `--json` la respuesta es JSON, siempre en inglés, con tamaños en bytes y fechas en milisegundos desde 1970. Así es `list --json`, cortado a una carpeta:
 
 ```json
 {
-  "version": "0.4.1",
+  "version": "0.5.0",
   "scanned_at": 1798846799000,
   "partial": false,
   "cleanable_bytes": 3693084672,
@@ -117,7 +138,7 @@ QUÉ es un proyecto, una carpeta o un ID de la lista. También sirven `--all`, o
 }
 ```
 
-`clean` y `free` nunca corren en un script sin `--yes`. Sin eso, muestran lo que harían y terminan con código 3. Los otros códigos son 0 si salió bien, 1 si algo falló, 2 si no entiende el comando y 4 si otro Drain está trabajando.
+`clean`, `free` y `stop` nunca corren en un script sin `--yes`. Sin eso, muestran lo que harían y terminan con código 3. Los otros códigos son 0 si salió bien, 1 si algo falló, 2 si no entiende el comando y 4 si otro Drain está trabajando.
 
 La app de la bandeja y la terminal comparten la lista, los ajustes y la cuarentena. Mientras una mueve o borra carpetas, la otra espera un par de segundos y después te pide que pruebes otra vez.
 
