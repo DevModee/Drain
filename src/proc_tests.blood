@@ -1,0 +1,169 @@
+/// Who uses each program, with made-up ones. Nothing here looks at the real ones or closes anything.
+namespace drain.proc_tests
+
+const MB: u64 = 1_048_576
+const MIN: i64 = 60_000
+/// Unix milliseconds of the made-up clock.
+const NOW: i64 = 1_800_000_000_000
+
+/// Started `ago` minutes back, as Windows writes it.
+priv fn at(ago: i64) -> i64 { (NOW - ago * MIN + 11_644_473_600_000) * 10_000 }
+
+priv fn proc(pid: u32, parent: u32, ago: i64, name: str, path: str = "", line: str = "", mb: u64 = 100) -> drain.proc.Proc {
+    drain.proc.Proc { pid, parent, created: at(ago), bytes: mb * MB, name: name.clone(), path: path.clone(), line: line.clone() }
+}
+
+const NODE: str = "C:\\Program Files\\nodejs\\node.exe"
+
+priv fn node(pid: u32, parent: u32, ago: i64, script: str) -> drain.proc.Proc { proc(pid, parent, ago, "node", NODE, "\"$NODE\" \"$script\" --port 3000") }
+
+priv fn judge(all: Vec<drain.proc.Proc>) -> Vec<drain.proc.Group> { drain.proc.judge(all, [], [], NOW, 9999) }
+
+priv fn only(all: Vec<drain.proc.Proc>) -> drain.proc.Group { let g = judge(all); assert g.len() == 1; g[0].clone() }
+
+test "a server whose terminal is gone is left behind, with what it opened" {
+    let g = only([
+        proc(10, 4, 90, "cmd", "C:\\Windows\\System32\\cmd.exe", "cmd /c npm run dev", 2)
+        proc(11, 10, 90, "conhost", "C:\\Windows\\System32\\conhost.exe", "", 3)
+        node(12, 10, 90, "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js")
+        node(13, 12, 89, "D:\\Web\\Storefront\\node_modules\\vite\\bin\\vite.js")
+        proc(14, 13, 89, "esbuild", "D:\\Web\\Storefront\\node_modules\\@esbuild\\win32-x64\\esbuild.exe", "esbuild --service", 20)
+    ])
+    assert g.why == .Gone && g.left() && g.closable()
+    assert g.label == "Vite" && g.project == "Storefront" && g.kind == .Server && g.tool == "Node.js"
+    assert g.members.len() == 5 && g.members[0].pid == 10 && g.bytes == 225 * MB
+    assert g.since == NOW - 90 * MIN
+}
+
+test "what an editor, an agent or a terminal opened is in use" {
+    for keeper in ["code", "claude", "windowsterminal", "explorer", "t3"] {
+        let g = only([proc(5, 1, 300, keeper), proc(10, 5, 90, "powershell"), node(12, 10, 80, "D:\\Web\\shop\\node_modules\\next\\dist\\bin\\next")])
+        assert g.why == .Open && g.by == keeper && !g.closable() && g.label == "Next.js"
+    }
+    // An agent that runs on Node.js counts as one, and is never offered.
+    let agent = node(20, 3, 200, "C:\\Users\\ana\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js")
+    assert judge([agent.clone()]).is_empty()
+    let g = only([agent, node(21, 20, 100, "D:\\mcp\\files\\dist\\index.js")])
+    assert g.why == .Open && g.kind == .Mcp
+}
+
+test "Windows gives numbers again, and a younger parent is not the parent" {
+    // 5 is now a browser that started after the server.
+    let g = only([proc(5, 1, 10, "chrome", "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"), node(12, 5, 90, "D:\\web\\shop\\node_modules\\vite\\bin\\vite.js")])
+    assert g.left()
+}
+
+test "the browser of the person and installed programs are never offered" {
+    assert judge([
+        proc(5, 1, 90, "chrome", "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "chrome --headless")
+        proc(6, 1, 90, "msedge", "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe")
+        proc(7, 1, 90, "node", "C:\\Program Files\\Adobe\\Creative Cloud\\libs\\node.exe", "node.exe \"C:\\Program Files\\Adobe\\Creative Cloud\\js\\server.js\"")
+        node(8, 1, 90, "C:\\Users\\ana\\AppData\\Local\\Programs\\Notes\\resources\\worker.js")
+        proc(9, 1, 90, "java", "C:\\Program Files\\Java\\bin\\java.exe", "java -jar minecraft.jar")
+        proc(10, 1, 90, "postgres"), proc(11, 1, 90, "docker"), proc(12, 1, 90, "ollama"), proc(13, 1, 90, "code"), proc(14, 1, 90, "cmd"), proc(15, 1, 90, "powershell")
+        node(16, 1, 90, "C:\\Users\\ana\\AppData\\Roaming\\npm\\node_modules\\pm2\\lib\\Daemon.js")
+    ]).is_empty()
+    let test_one = proc(20, 1, 90, "chrome", "C:\\Users\\ana\\AppData\\Local\\ms-playwright\\chromium-1200\\chrome-win\\chrome.exe", "chrome --headless")
+    assert only([test_one]).kind == .Browser
+    // Somebody else's, or without permission to look at it.
+    let other = node(30, 1, 90, "D:\\web\\shop\\node_modules\\vite\\bin\\vite.js")
+    other.mine = false
+    assert judge([other]).is_empty()
+}
+
+test "a window, a connection or a recent start keep it open" {
+    let all: Vec<drain.proc.Proc> = [node(12, 1, 90, "D:\\web\\shop\\node_modules\\vite\\bin\\vite.js"), proc(13, 12, 90, "esbuild"), proc(40, 1, 300, "firefox", "C:\\Program Files\\Mozilla Firefox\\firefox.exe")]
+    let wait = drain.proc.Port { pid: 12, at: 5173, to: 0 }
+    assert drain.proc.judge(all, [13], [], NOW, 9999)[0].why == .Window
+    // Its own parts talk to each other.
+    let inside = drain.proc.judge(all, [], [wait, drain.proc.Port { pid: 12, at: 5173, to: 6000 }, drain.proc.Port { pid: 13, at: 6000, to: 5173 }], NOW, 9999)
+    assert inside[0].left() && inside[0].ports.len() == 1 && inside[0].ports[0] == 5173
+    let used = drain.proc.judge(all, [], [wait, drain.proc.Port { pid: 12, at: 5173, to: 6001 }, drain.proc.Port { pid: 40, at: 6001, to: 5173 }], NOW, 9999)
+    assert used[0].why == .Connected && !used[0].closable()
+    assert only([node(12, 1, 1, "D:\\web\\shop\\node_modules\\vite\\bin\\vite.js")]).why == .Young
+    // Drain does not close what opened it.
+    let own = drain.proc.judge([node(12, 1, 90, "D:\\web\\shop\\node_modules\\vite\\bin\\vite.js"), proc(9999, 12, 5, "drain-cli")], [], [], NOW, 9999)
+    assert own[0].why == .Open
+}
+
+test "Git Bash loses the trail, so it is not sure while one is open" {
+    let sh = "C:\\Program Files\\Git\\usr\\bin\\sh.exe"
+    let lost: Vec<drain.proc.Proc> = [proc(10, 3, 90, "sh", sh, "sh npm run dev", 5), node(12, 10, 90, "D:\\web\\shop\\node_modules\\vite\\bin\\vite.js")]
+    assert only(lost).left()
+    let open = lost.clone()
+    open.push(proc(50, 1, 400, "mintty"))
+    open.push(proc(51, 50, 400, "bash", "C:\\Program Files\\Git\\usr\\bin\\bash.exe"))
+    let g = only(open)
+    assert g.why == .Hidden && g.closable() && !g.left()
+}
+
+test "a command line says the project and the package, and nothing else of it is kept" {
+    assert drain.proc.words("\"C:\\a b\\node.exe\"  x.js --key \"1 2\"").len() == 4
+    for (path, project) in [
+        ("D:\\Web\\Shop\\node_modules\\vite\\bin\\vite.js", "Shop"), ("D:/Web/Shop/src/server.js", "Shop"), ("D:\\api\\.venv\\Scripts\\python.exe", "api")
+        ("C:\\Users\\ana\\AppData\\Local\\npm-cache\\_npx\\1a\\node_modules\\x\\i.js", ""), ("server.js", ""), ("D:\\server.js", "")
+    ] { assert drain.proc.project_of(path) == project }
+    let g = only([proc(5, 1, 90, "node", NODE, "node C:\\Users\\ana\\AppData\\Local\\npm-cache\\_npx\\1a\\node_modules\\@modelcontextprotocol\\server-github\\dist\\index.js --token SECRET")])
+    assert g.label == "MCP @modelcontextprotocol/server-github" && g.project.is_empty()
+    assert !g.label.contains("SECRET") && !g.reason(.Spanish).contains("SECRET")
+    let py = only([proc(5, 1, 90, "python", "D:\\api\\.venv\\Scripts\\python.exe", "python -m uvicorn main:app")])
+    assert py.label == "Python uvicorn" && py.project == "api" && py.kind == .Server
+}
+
+// The list
+
+priv fn look() -> drain.proc.Look {
+    let all: Vec<drain.proc.Proc> = [
+        node(12, 1, 90, "D:\\web\\shop\\node_modules\\vite\\bin\\vite.js"), node(13, 1, 300, "D:\\web\\blog\\node_modules\\next\\dist\\bin\\next"), proc(5, 1, 400, "claude")
+        node(14, 5, 80, "C:\\x\\node_modules\\files-mcp\\index.js"), node(15, 5, 70, "C:\\x\\node_modules\\files-mcp\\index.js")
+    ]
+    all[1].bytes = 900 * MB
+    drain.proc.Look { groups: judge(all), free: 2_000 * MB, total: 16_000 * MB }
+}
+
+pub fn ready() -> drain.app.State {
+    let s = drain.app_tests.ready()
+    s.now = NOW
+    drain.app.update(mut s, .Show(.Memory))
+    s.saw(look())
+    s
+}
+
+test "nothing is chosen alone, and closing asks first" {
+    let s = ready()
+    assert s.todo.len() == 1 && s.todo[0] is .Look
+    s.todo.clear()
+    assert s.chosen.is_empty() && s.memory.left_count() == 2 && s.memory.left_bytes() == 1_000 * MB
+    assert s.memory.groups[0].project == "blog"
+    let used = s.memory.used()
+    assert used.len() == 1 && used[0].1 == 2 && used[0].0.bytes == 200 * MB
+    drain.app.update(mut s, .Close)
+    drain.app.update(mut s, .AskClose)
+    assert !s.sure && s.todo.is_empty()
+    drain.app.update(mut s, .PickAllLeft)
+    assert s.chosen.len() == 2 && s.chosen_bytes() == 1_000 * MB
+    drain.app.update(mut s, .Close)
+    assert s.todo.is_empty()
+    drain.app.update(mut s, .AskClose)
+    assert s.sure && s.back() && !s.sure
+    drain.app.update(mut s, .AskClose)
+    // One of them found somebody meanwhile: it is no longer among the chosen.
+    let later = look()
+    later.groups[0].why = .Connected
+    s.saw(later)
+    assert s.sure && s.chosen.len() == 1
+    drain.app.update(mut s, .Close)
+    assert !s.sure && s.chosen.is_empty() && s.todo.len() == 1 && s.todo[0] is .Close(keys) && keys.len() == 1
+}
+
+test "a script names programs by number, name or project" {
+    let all = look().groups
+    for word in ["12", "vite", "SHOP"] {
+        let o = drain.cli.read(["stop", word.clone()])
+        assert o.bad.is_empty() && o.command == "stop"
+        let got = drain.cli.running(o, all)
+        assert got.len() == 1 && got[0].project == "shop"
+    }
+    assert drain.cli.running(drain.cli.read(["ps"]), all).len() == all.len()
+    assert drain.cli.running(drain.cli.read(["stop", "nothing"]), all).is_empty()
+}

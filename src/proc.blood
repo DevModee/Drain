@@ -1,0 +1,431 @@
+/// What development tools leave running: servers, MCP servers, test browsers and compilers whose
+/// program is gone. It tells them apart from what is still in use, and closes only what somebody chose.
+namespace drain.proc
+
+pub shareable extern service Procs {
+    priv fn list(mut out: [u8], mut used: u64) -> i32 = "drain_proc_list"
+    priv fn about(pid: u32, created: i64, mut out: [u8], mut used: u64) -> i32 = "drain_proc_about"
+    priv fn windows(mut out: [u32]) -> u64 = "drain_proc_windows"
+    priv fn ports(mut out: [u32]) -> u64 = "drain_proc_ports"
+    priv fn memory(mut available: u64, mut total: u64) -> i32 = "drain_proc_memory"
+    priv fn me() -> u32 = "drain_proc_me"
+    priv fn stop(pid: u32, created: i64) -> i32 = "drain_proc_stop"
+}
+
+/// The bridge for macOS and Linux does not list programs yet.
+pub fn supported() -> bool { std.os.target() is .Windows }
+
+/// Something that has just started may still be settling.
+pub const YOUNG_MS: i64 = 120_000
+
+pub struct Proc {
+    pub pid: u32
+    pub parent: u32
+    /// Of this session.
+    pub mine: bool = true
+    /// As the system counts it. With the number, it names one program and no other.
+    pub created: i64
+    pub bytes: u64 = 0
+    /// In lower case and without `.exe`.
+    pub name: str
+    /// Only for the ones that could be a development tool, like `line`. Neither is shown or stored:
+    /// a command line can hold a password.
+    pub path: str = ""
+    pub line: str = ""
+}
+
+/// An end of a connection. `to` is 0 when it waits for others.
+@derive(Copy)
+pub struct Port { pub pid: u32, pub at: u32, pub to: u32 }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Server, Mcp, Browser, Compiler, Script }
+
+/// What a program is, in words that say nothing private.
+pub struct Facts { pub kind: Kind, pub label: str, pub tool: str, pub project: str = "" }
+
+enum Role { Tool(Facts), Shell, Other }
+
+@derive(Copy, Eq, Show)
+pub enum Why { Gone, Hidden, Open, Window, Connected, Young }
+
+@derive(Copy)
+pub struct Member { pub pid: u32, pub created: i64 }
+
+/// A tool with everything it opened.
+pub struct Group {
+    pub key: str
+    pub kind: Kind
+    pub label: str
+    pub tool: str
+    pub project: str
+    pub bytes: u64
+    /// Unix milliseconds.
+    pub since: i64
+    pub ports: Vec<u32>
+    pub why: Why
+    /// The program that uses it, if it is known.
+    pub by: str
+    pub members: Vec<Member>
+}
+
+/// Nobody is left to use it.
+pub fn Group.left(g: Group) -> bool { g.why == .Gone }
+
+/// Somebody can choose to close it.
+pub fn Group.closable(g: Group) -> bool { g.why is .Gone | .Hidden }
+
+pub struct Look {
+    /// The ones left behind first, then the largest.
+    pub groups: Vec<Group> = []
+    pub free: u64 = 0
+    pub total: u64 = 0
+}
+
+pub fn Look.left_bytes(l: Look) -> u64 { let n: u64 = 0; for g in l.groups { if g.left() { n += g.bytes } }; n }
+pub fn Look.left_count(l: Look) -> u64 { let n: u64 = 0; for g in l.groups { if g.left() { n += 1 } }; n }
+
+/// The ones in use, with equal ones together and how many they are. They are only to look at.
+pub fn Look.used(l: Look) -> Vec<(Group, u64)> {
+    let out: Vec<(Group, u64)> = []
+    for g in l.groups {
+        if g.closable() { continue }
+        let at: Option<u64> = .None
+        for i in 0..out.len() { let o = out[i].0; if o.label == g.label && o.project == g.project && o.by == g.by && o.why == g.why { at = .Some(i) } }
+        if at is .Some(i) { out[i].1 += 1; out[i].0.bytes += g.bytes; for x in g.ports { out[i].0.ports.push(x) } } else { out.push((g.clone(), 1)) }
+    }
+    out.sort_by { a, b => if a.0.bytes == b.0.bytes { std.text.cmp(a.0.key, b.0.key) } else { b.0.bytes.cmp(a.0.bytes) } }
+    out
+}
+
+/// Why it cannot be closed, or what to know before closing it.
+pub fn Group.reason(g: Group, l: drain.lang.Lang) -> str {
+    match g.why {
+        .Gone => l.t("The program that opened it is gone", "El programa que lo abrió ya no está")
+        .Hidden => l.t("Opened from Git Bash, which does not say who uses it", "Abierto desde Git Bash, que no dice quién lo usa")
+        .Open => l.t("Used by ${g.by}", "Lo usa ${g.by}")
+        .Window => l.t("It has a window open", "Tiene una ventana abierta")
+        .Connected => l.t("Something is connected to it", "Hay algo conectado")
+        .Young => l.t("It has just started", "Recién empieza")
+    }
+}
+
+// What each program is
+
+const SHELLS: [str; 15] = ["cmd", "powershell", "pwsh", "bash", "sh", "zsh", "conhost", "openconsole", "winpty-agent", "py", "uv", "uvx", "npx", "volta-shim", "timeout"]
+/// Name, what to call it, its logo and its kind.
+const TOOLS: [(str, str, str, Kind); 25] = [
+    ("esbuild", "esbuild", "Node.js", .Compiler), ("turbo", "Turborepo", "Node.js", .Server), ("rust-analyzer", "rust-analyzer", "Rust", .Compiler)
+    ("rust-analyzer-proc-macro-srv", "rust-analyzer", "Rust", .Compiler), ("cargo", "Cargo", "Rust", .Compiler), ("rustc", "rustc", "Rust", .Compiler), ("sccache", "sccache", "Rust", .Compiler)
+    ("go", "Go", "Go", .Compiler), ("gopls", "gopls", "Go", .Compiler), ("dlv", "Delve", "Go", .Compiler), ("air", "Air", "Go", .Server)
+    ("clangd", "clangd", "", .Compiler), ("zls", "zls", "", .Compiler), ("blood", "Blood", "Blood", .Compiler), ("bdev", "Blood", "Blood", .Compiler)
+    ("vbcscompiler", "C# compiler", ".NET", .Compiler), ("msbuild", "MSBuild", ".NET", .Compiler), ("watchexec", "watchexec", "", .Server), ("uvicorn", "Uvicorn", "Python", .Server), ("ruff", "Ruff", "Python", .Compiler)
+    ("chromedriver", "ChromeDriver", "", .Browser), ("geckodriver", "geckodriver", "", .Browser), ("msedgedriver", "Edge WebDriver", "", .Browser)
+    ("chrome-headless-shell", "Headless browser", "Playwright", .Browser), ("headless_shell", "Headless browser", "Playwright", .Browser)
+]
+/// Part of a script's path, what to call it, its logo and its kind. The first one that matches.
+const SCRIPTS: [(str, str, str, Kind); 29] = [
+    ("\\next\\", "Next.js", "Next.js", .Server), ("\\vite\\", "Vite", "Node.js", .Server), ("\\vitest\\", "Vitest", "Node.js", .Server), ("\\nuxt", "Nuxt", "Node.js", .Server), ("\\astro\\", "Astro", "Node.js", .Server)
+    ("react-scripts", "Create React App", "Node.js", .Server), ("\\webpack", "webpack", "Node.js", .Server), ("\\expo\\", "Expo", "Node.js", .Server), ("\\metro\\", "Metro", "Node.js", .Server)
+    ("storybook", "Storybook", "Node.js", .Server), ("\\parcel\\", "Parcel", "Node.js", .Server), ("\\wrangler\\", "Wrangler", "Node.js", .Server), ("\\nodemon\\", "nodemon", "Node.js", .Server)
+    ("\\tsx\\", "tsx", "Node.js", .Server), ("\\ts-node\\", "ts-node", "Node.js", .Server), ("\\jest", "Jest", "Node.js", .Server), ("playwright", "Playwright", "Playwright", .Browser), ("puppeteer", "Puppeteer", "Node.js", .Browser)
+    ("\\turbo\\", "Turborepo", "Node.js", .Server), ("\\concurrently\\", "concurrently", "Node.js", .Server), ("tsserver", "TypeScript server", "Node.js", .Compiler), ("typescript-language-server", "TypeScript server", "Node.js", .Compiler)
+    ("\\typescript\\", "TypeScript", "Node.js", .Compiler), ("eslint", "ESLint", "Node.js", .Compiler), ("prettier", "Prettier", "Node.js", .Compiler), ("tailwind", "Tailwind CSS", "Node.js", .Compiler), ("\\esbuild\\", "esbuild", "Node.js", .Compiler)
+    ("\\prisma\\", "Prisma", "Node.js", .Server), ("pyright", "Pyright", "Python", .Compiler)
+]
+/// Package managers that only pass the work on.
+const CARRIERS: [str; 6] = ["npm-cli.js", "npx-cli.js", "\\pnpm.", "\\yarn.js", "\\yarn\\", "corepack"]
+/// Agents and process managers that run on Node.js. What they open is in use, and they are never offered.
+const KEEPERS: [str; 9] = ["claude-code", "\\codex\\", "gemini-cli", "opencode", "\\pm2\\", "\\t3", "copilot", "\\cursor\\", "\\cline\\"]
+/// Folders of installed programs: what runs from them belongs to them.
+const APPS: [str; 7] = ["\\program files", "\\programdata\\", "\\windows\\", "\\appdata\\local\\programs\\", ".vscode\\extensions", ".cursor\\extensions", "\\windowsapps\\"]
+
+priv fn any(text: str, parts: [str]) -> bool { for p in parts { if text.contains(p) { return true } } else { false } }
+
+/// The program could be a development tool and its command line is worth a look.
+priv fn candidate(name: str) -> bool {
+    if name.contains("mcp") { return true }
+    for s in SHELLS { if s == name { return true } }
+    for t in TOOLS { if t.0 == name { return true } }
+    for x in ["node", "bun", "deno", "python", "pythonw", "python3", "java", "javaw", "dotnet", "php", "ruby", "chrome", "chromium", "firefox", "msedge", "playwright"] { if x == name { return true } }
+    false
+}
+
+/// Splits a command line the way Windows programs do, without the backslash cases no path has.
+pub fn words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let now = ""
+    let (quoted, some) = (false, false)
+    for c in line.chars() {
+        if c == '"' { quoted = !quoted; some = true }
+        else if (c == ' ' || c == '\t') && !quoted { if some { out.push(now); now = ""; some = false } }
+        else { now.push_char(c); some = true }
+    }
+    if some { out.push(now) }
+    out
+}
+
+priv fn shape(path: str) -> str { std.text.lower(path.replace("/", "\\").replace("\\\\?\\", "").replace("file:\\\\\\", "")) }
+
+/// Name of a folder inside a path: what goes before `end`.
+priv fn folder(path: str, end: u64) -> str {
+    let at = end
+    while at > 0 && path.byte(at - 1) != '\\' { at -= 1 }
+    path[at..end].clone()
+}
+
+/// Project a path belongs to, or nothing if it is a shared folder.
+pub fn project_of(raw: str) -> str {
+    let path = raw.replace("/", "\\")
+    let low = std.text.lower(path)
+    if low.len() < 4 || !low.contains(":\\") || any(low, ["\\_npx\\", "\\appdata\\", "\\npm-cache", "\\.cache\\", "\\.cargo\\", "\\.bun\\", "\\program files", "\\programdata\\", "\\windows\\", "\\.claude\\", "\\.codex\\"]) { return "" }
+    for mark in ["\\node_modules\\", "\\.venv\\", "\\venv\\", "\\.next\\", "\\target\\"] { let at = low.find(mark) ?? low.len(); if at < low.len() { return folder(path, at) } }
+    let end = low.len()
+    while end > 0 && low.byte(end - 1) != '\\' { end -= 1 }
+    // The folder of a script, unless it is one of those every project has.
+    while end > 3 {
+        end -= 1
+        let name = folder(path, end)
+        let common = for x in ["bin", ".bin", "src", "dist", "build", "scripts", "out", "lib", "server", "app", "mcp", "mcp-server"] { if std.text.lower(name) == x { break true } } else { false }
+        if !common { return if name.ends_with(":") { "" } else { name } }
+        end -= name.len()
+    }
+    ""
+}
+
+/// Package a script belongs to: `@scope/name` or `name`.
+priv fn package_of(path: str) -> str {
+    let inner = path.split("\\node_modules\\")
+    if inner.len() < 2 { return "" }
+    let parts = inner[inner.len() - 1].split("\\")
+    if parts[0].starts_with("@") && parts.len() > 1 { "${parts[0]}/${parts[1]}" } else { parts[0].clone() }
+}
+
+priv fn base(path: str) -> str {
+    let parts = path.split("\\")
+    parts[parts.len() - 1].clone()
+}
+
+/// What a script does, for the programs that run scripts.
+priv fn script(p: Proc, runtime: str, tool: str) -> Role {
+    let args = words(p.line)
+    let file = ""
+    let module = ""
+    for i in 1..args.len() {
+        let a = args[i]
+        if a == "-m" && i + 1 < args.len() && file.is_empty() && runtime == "Python" { module = args[i + 1].clone(); break }
+        if a == "-e" || a == "-c" || a == "-p" || a == "--eval" { break }
+        let low = std.text.lower(a)
+        if !a.starts_with("-") && (low.contains("\\") || low.contains("/") || low.ends_with("js") || low.ends_with("ts") || low.ends_with(".py")) { file = a.clone(); break }
+    }
+    let low = shape(file)
+    let all = shape(p.line)
+    if any(all, KEEPERS) { return .Other }
+    if any(low, CARRIERS) { return .Shell }
+    let project = project_of(file)
+    if project.is_empty() { project = project_of(p.path) }
+    let package = package_of(low)
+    if low.contains("mcp") || low.contains("modelcontextprotocol") || module.contains("mcp") {
+        let name = if !package.is_empty() && package != ".bin" { package } else if !module.is_empty() { module } else if !project.is_empty() { project.clone() } else { base(low) }
+        return .Tool(Facts { kind: .Mcp, label: "MCP ${name}", tool: tool.clone(), project })
+    }
+    for (part, label, logo, kind) in SCRIPTS { if low.contains(part) { return .Tool(Facts { kind, label: label.clone(), tool: logo.clone(), project }) } }
+    // A program installed with its own copy of Node.js or Python is not a leftover of anybody's work.
+    if any(low, APPS) || (any(shape(p.path), APPS) && !any(shape(p.path), ["\\nodejs\\", "\\python", "\\nvm\\", "\\volta\\"])) { return .Other }
+    let what = if !module.is_empty() { module } else if !low.is_empty() { base(file.replace("/", "\\")) } else { "" }
+    .Tool(Facts { kind: if runtime == "Python" && (what == "uvicorn" || what == "http.server" || what == "flask" || what == "jupyter") { .Server } else { .Script }, label: if what.is_empty() { runtime.clone() } else { "$runtime $what" }, tool: tool.clone(), project })
+}
+
+/// What is known of a program from its name and its command line.
+priv fn role(p: Proc) -> Role {
+    if !p.mine || !candidate(p.name) { return .Other }
+    for s in SHELLS { if s == p.name { return .Shell } }
+    let (path, line) = (shape(p.path), shape(p.line))
+    // A tool installed on its own belongs to no project. One inside `node_modules` does.
+    for (name, label, tool, kind) in TOOLS { if name == p.name { return .Tool(Facts { kind, label: label.clone(), tool: tool.clone(), project: if path.contains("\\node_modules\\") { project_of(p.path) } else { "" } }) } }
+    match p.name {
+        "node" => return script(p, "Node.js", "Node.js")
+        "bun" => return script(p, "Bun", "Bun")
+        "deno" => return script(p, "Deno", "")
+        "python" | "python3" | "pythonw" => return script(p, "Python", "Python")
+        "java" | "javaw" => {
+            for (part, label, tool) in [("gradledaemonmain", "Gradle daemon", "Gradle"), ("kotlincompiledaemon", "Kotlin daemon", "Gradle"), ("gradlewrappermain", "Gradle", "Gradle"), ("jdt.ls", "Java language server", ""), ("maven", "Maven", "")] {
+                if line.contains(part) { return .Tool(Facts { kind: .Compiler, label: label.clone(), tool: tool.clone() }) }
+            }
+            return .Other
+        }
+        "dotnet" => {
+            for (part, label) in [("vbcscompiler", "C# compiler"), ("msbuild.dll", "MSBuild"), ("dotnet-watch", ".NET watch")] { if line.contains(part) { return .Tool(Facts { kind: .Compiler, label: label.clone(), tool: ".NET" }) } }
+            return .Other
+        }
+        "php" => return if line.contains(" -s ") || line.contains("artisan") { .Tool(Facts { kind: .Server, label: "PHP server", tool: "" }) } else { .Other }
+        "ruby" => return if line.contains("rails") || line.contains("puma") { .Tool(Facts { kind: .Server, label: "Rails", tool: "" }) } else { .Other }
+        _ => {}
+    }
+    // The browser of the person is never one of these: only the copies the test tools download.
+    if p.name is "chrome" | "chromium" | "firefox" | "msedge" | "playwright" {
+        return if any(path, ["\\ms-playwright", "\\puppeteer\\"]) { .Tool(Facts { kind: .Browser, label: "Test browser", tool: "Playwright" }) } else { .Other }
+    }
+    if p.name.contains("mcp") { return .Tool(Facts { kind: .Mcp, label: "MCP ${p.name}", tool: "" }) }
+    .Other
+}
+
+// Who uses it
+
+/// Git Bash and its tools replace themselves when they run something, and the trail is lost.
+priv fn msys(p: Proc) -> bool { any(shape(p.path), ["\\usr\\bin\\", "\\git\\bin\\", "\\msys"]) }
+
+priv fn find(all: Vec<Proc>, at: Map<u32, u64>, pid: u32, before: i64) -> Option<u64> {
+    if pid == 0 { return .None }
+    // Windows gives the numbers again: a parent cannot be younger than its child.
+    if at.lookup(pid) is .Some(i) && all[i].created <= before { .Some(i) } else { .None }
+}
+
+/// Puts together each tool with what it opened and says whether somebody uses it.
+/// `now` is in Unix milliseconds and `me` is Drain.
+pub fn judge(all: Vec<Proc>, windows: Vec<u32>, ports: Vec<Port>, now: i64, me: u32) -> Vec<Group> {
+    let at: Map<u32, u64> = Map.new()
+    let roles: Vec<Role> = []
+    for i in 0..all.len() { at.insert(all[i].pid, i); roles.push(role(all[i])) }
+    // For each program, the first of its chain and who opened that one.
+    let roots: Vec<u64> = []
+    let keepers: Vec<Option<u64>> = []
+    for i in 0..all.len() {
+        let (root, keeper): (u64, Option<u64>) = (i, .None)
+        if !(roles[i] is .Other) {
+            while find(all, at, all[root].parent, all[root].created) is .Some(up) {
+                if up == root || roles[up] is .Other { keeper = .Some(up); break }
+                root = up
+            }
+        }
+        roots.push(root)
+        keepers.push(keeper)
+    }
+    // A Git Bash somebody still has open: the trail of another one could start there.
+    let shell = for i in 0..all.len() { if roles[i] is .Shell && msys(all[i]) && keepers[i] is .Some(_) { break true } } else { false }
+    let mine: Set<u32> = Set.new()
+    let step = at.lookup(me)
+    while step is .Some(i) { if !mine.insert(all[i].pid) { break }; step = find(all, at, all[i].parent, all[i].created) }
+    let out: Vec<Group> = []
+    for root in 0..all.len() {
+        if roots[root] != root || roles[root] is .Other { continue }
+        let team: Vec<u64> = []
+        for i in 0..all.len() { if roots[i] == root && !(roles[i] is .Other) { team.push(i) } }
+        team.sort_by { a, b => if all[a].created == all[b].created { a.cmp(b) } else { all[a].created.cmp(all[b].created) } }
+        let facts: Option<Facts> = .None
+        let g = Group { key: "${all[root].pid}-${all[root].created}", kind: .Script, label: "", tool: "", project: "", bytes: 0, since: drain.os.unix_ms(all[root].created), ports: [], why: .Gone, by: "", members: [] }
+        let pids: Set<u32> = Set.new()
+        for i in team {
+            let p = all[i]
+            g.bytes += p.bytes
+            g.members.push(Member { pid: p.pid, created: p.created })
+            let _ = pids.insert(p.pid)
+            if roles[i] is .Tool(f) {
+                // The first one names the group. A plain script gives way to a tool with a name.
+                if facts is .Some(was) && !(was.kind == .Script && f.kind != .Script) {} else { facts = .Some(f.clone()) }
+                if g.project.is_empty() { g.project = f.project.clone() }
+            }
+        }
+        let .Some(f) = facts else { continue }
+        g.kind = f.kind
+        g.label = f.label.clone()
+        g.tool = f.tool.clone()
+        let connected = false
+        for x in ports { if x.to == 0 && pids.contains(x.pid) && !(for y in g.ports { if y == x.at { break true } } else { false }) { g.ports.push(x.at) } }
+        for x in ports {
+            if x.to == 0 || !pids.contains(x.pid) || !(for y in g.ports { if y == x.at { break true } } else { false }) { continue }
+            // Its own parts talk to each other too.
+            let inside = for y in ports { if y.at == x.to && y.to == x.at && pids.contains(y.pid) { break true } } else { false }
+            if !inside { connected = true }
+        }
+        let seen = for w in windows { if pids.contains(w) { break true } } else { false }
+        let own = for m in g.members { if mine.contains(m.pid) { break true } } else { false }
+        if keepers[root] is .Some(k) { g.why = .Open; g.by = all[k].name.clone() }
+        else if own { g.why = .Open; g.by = "drain" }
+        else if seen { g.why = .Window }
+        else if connected { g.why = .Connected }
+        else if now - g.since < YOUNG_MS { g.why = .Young }
+        else if shell && msys(all[root]) { g.why = .Hidden }
+        out.push(g)
+    }
+    out.sort_by { a, b =>
+        let (x, y): (u64, u64) = (if a.left() { 0 } else if a.closable() { 1 } else { 2 }, if b.left() { 0 } else if b.closable() { 1 } else { 2 })
+        if x != y { x.cmp(y) } else if a.bytes == b.bytes { std.text.cmp(a.key, b.key) } else { b.bytes.cmp(a.bytes) }
+    }
+    out
+}
+
+// The system
+
+priv fn everything() -> Vec<Proc> needs { Procs } {
+    let out: Vec<Proc> = []
+    let buf: Vec<u8> = Vec.filled(512 * 1024, 0)
+    let used: u64 = 0
+    if Procs.list(mut buf, mut used) != 0 { return out }
+    let b = buf.view_of()
+    let at: u64 = 0
+    while at < used {
+        let n = std.bytes.load_u32_le(b, at + 32).to_u64()
+        let name = std.text.lower(std.text.from_utf8_lossy(b[at + 40..at + 40 + n]))
+        if name.ends_with(".exe") { name = name[0..name.len() - 4].clone() }
+        out.push(Proc {
+            pid: std.bytes.load_u32_le(b, at + 4), parent: std.bytes.load_u32_le(b, at + 8), mine: std.bytes.load_u32_le(b, at + 12) != 0
+            created: std.bytes.load_u64_le(b, at + 16).to_i64(), bytes: std.bytes.load_u64_le(b, at + 24), name
+        })
+        at += std.bytes.load_u32_le(b, at).to_u64()
+    }
+    let text: Vec<u8> = Vec.filled(256 * 1024, 0)
+    for i in 0..out.len() {
+        if !out[i].mine || !candidate(out[i].name) { continue }
+        // Without permission to look at it, it is not one of ours.
+        if Procs.about(out[i].pid, out[i].created, mut text, mut used) != 0 { out[i].mine = false; continue }
+        let all = std.text.from_utf8_lossy(text.view_of()[0..used])
+        let cut = all.find("\n") ?? all.len()
+        out[i].path = all[0..cut].clone()
+        out[i].line = if cut < all.len() { all[cut + 1..].clone() } else { "" }
+    }
+    out
+}
+
+/// Looks at what is running right now.
+pub fn look(now: i64) -> Look needs { Procs } {
+    let l = Look {}
+    if !supported() { return l }
+    let _ = Procs.memory(mut l.free, mut l.total)
+    let all = everything()
+    let seen: Vec<u32> = Vec.filled(4096, 0u32)
+    let n = Procs.windows(mut seen)
+    let windows: Vec<u32> = []
+    for i in 0..n { windows.push(seen[i]) }
+    let raw: Vec<u32> = Vec.filled(32_768, 0u32)
+    let m = Procs.ports(mut raw)
+    let ports: Vec<Port> = []
+    let i: u64 = 0
+    while i + 3 < m { ports.push(Port { pid: raw[i], at: raw[i + 2], to: raw[i + 3] }); i += 4 }
+    l.groups = judge(all, windows, ports, now, Procs.me())
+    l
+}
+
+pub struct Closed {
+    pub count: u64 = 0
+    pub bytes: u64 = 0
+    /// What is still running, and why.
+    pub failed: Vec<(str, str)> = []
+}
+
+/// Closes the chosen ones. It looks again first: what somebody uses now stays open.
+pub fn stop(keys: Vec<str>, now: i64) -> Closed needs { Procs } {
+    let done = Closed {}
+    for g in look(now).groups {
+        if !(for k in keys { if k == g.key { break true } } else { false }) { continue }
+        if !g.closable() { done.failed.push((g.label.clone(), "somebody is using it now")); continue }
+        let bad: i32 = 0
+        for m in g.members {
+            let code = Procs.stop(m.pid, m.created)
+            // The ones that leave on their own with the first do not count as a failure.
+            if code != 0 && code != 2 && code != 87 { bad = code }
+        }
+        if bad == 0 { done.count += 1; done.bytes += g.bytes } else { done.failed.push((g.label.clone(), drain.os.Fail { code: bad }.text())) }
+    }
+    done
+}

@@ -25,7 +25,8 @@ pub fn Lang.say(l: Lang, s: str) -> str {
 }
 
 /// `*` stands for the part that varies.
-pub const SPANISH: [(str, str); 274] = [
+pub const SPANISH: [(str, str); 275] = [
+    ("somebody is using it now", "ahora alguien lo está usando")
     ("it was stopped before reaching it", "se detuvo antes de llegar a esta")
     ("Projects", "Proyectos")
     ("The system could not create an identifier.", "El sistema no pudo generar un identificador.")
