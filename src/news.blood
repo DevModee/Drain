@@ -14,7 +14,7 @@ pub fn releases(l: drain.lang.Lang) -> Vec<Release> {
     let here = std.os.target() is .Windows
     let first: Vec<Change> = []
     if here { first.push(Change { mark: .Memory, title: l.t("Left in memory", "Quedó en memoria"), text: l.t("See the dev servers, MCP servers and test browsers that stayed open after you closed the program that used them. You choose which ones to close.", "Mirá los servidores de desarrollo, servidores MCP y navegadores de prueba que siguieron abiertos después de cerrar el programa que los usaba. Vos elegís cuáles cerrar.") }) }
-    first.push(Change { mark: .New, title: l.t("What's new", "Novedades"), text: l.t("This screen. It opens once after an update, and you can come back from Settings. Move the pointer over the number.", "Esta pantalla. Se abre una vez después de actualizar y podés volver desde Ajustes. Pasá el puntero por el número.") })
+    first.push(Change { mark: .New, title: l.t("What's new", "Novedades"), text: l.t("This screen. It opens once after an update, and Settings brings it back.", "Esta pantalla. Se abre una vez después de actualizar y la encontrás en Ajustes.") })
     first.push(if here { Change { mark: .Terminal, title: l.t("New commands", "Comandos nuevos"), text: l.t("drain-cli ps lists what is left in memory, stop closes it, and news shows this.", "drain-cli ps lista lo que quedó en memoria, stop lo cierra y news muestra esto.") } } else { Change { mark: .Terminal, title: l.t("New command", "Comando nuevo"), text: l.t("drain-cli news shows this in a terminal.", "drain-cli news muestra esto en la terminal.") } })
     [
         Release { version: "0.5.0", changes: first }
