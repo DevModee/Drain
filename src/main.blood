@@ -13,6 +13,9 @@ const SAME_CLICK_MS: u64 = 350
 /// Time between two frames of the orb.
 const ORB_MS: u64 = 66
 
+/// Time between two looks at the memory, with its list in sight.
+const LOOK_MS: u64 = 5_000
+
 /// What a folder is being chosen for.
 @derive(Copy)
 enum Want { Root(drain.rules.RootKind), Hide }
@@ -58,7 +61,7 @@ priv fn options() -> Options needs { std.sys.Env } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, drain.shell.Win, drain.work.Tray, drain.os.Files, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.shell.Win, drain.work.Tray, drain.os.Files, drain.proc.Procs, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
         let o = options()
         let c = drain.setup.config(o.data, o.home)
         if !drain.os.is_absolute(c.data) || c.data.starts_with("\\") { return 2 }
@@ -106,6 +109,7 @@ priv fn Live.show(mut l: Live) needs { drain.shell.Win } {
     if !l.warm { drain.shell.all_cores() }
     l.warm = true
     if !l.s.loading { l.s.todo.push(.Ask(.Refresh)) }
+    if l.s.tab == .Memory { l.s.todo.push(.Look) }
 }
 
 priv fn tip(s: drain.app.State) -> str {
@@ -169,8 +173,10 @@ priv fn Want.send(w: Want, path: str, jobs: std.sync.Channel<drain.work.Job>) {
     }
 }
 
+priv fn wall() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
 /// Takes care of what an action left pending.
-priv fn Live.work(mut l: Live, jobs: std.sync.Channel<drain.work.Job>, cancel: std.sync.Atomic<u32>) needs { drain.shell.Win, ui.desktop.Host } {
+priv fn Live.work(mut l: Live, jobs: std.sync.Channel<drain.work.Job>, cancel: std.sync.Atomic<u32>) needs { drain.shell.Win, drain.proc.Procs, std.sys.Clock, ui.desktop.Host } {
     let todo = std.mem.take(mut l.s.todo)
     let g = l.s.lang()
     for t in todo {
@@ -185,6 +191,8 @@ priv fn Live.work(mut l: Live, jobs: std.sync.Channel<drain.work.Job>, cancel: s
                 if !drain.shell.set_autostart(on) { l.s.error = g.t("The system did not allow changing the startup setting.", "El sistema no permitió cambiar el inicio automático.") }
                 l.s.autostart = drain.shell.autostart()
             }
+            .Look => l.s.saw(drain.proc.look(wall()))
+            .Close(keys) => { l.s.closed = .Some(drain.proc.stop(keys, wall())); l.s.saw(drain.proc.look(wall())) }
             .PickRoot(kind) => l.choose(if kind == .Folder { g.t("Choose a folder with projects", "Elegir una carpeta con proyectos") } else { g.t("Choose the ${kind.label()} profile", "Elegir el perfil de ${kind.label()}") }, .Root(kind), jobs)
             .PickExclusion => l.choose(g.t("Choose a folder to hide", "Elegir una carpeta para ocultar"), .Hide, jobs)
         }
@@ -223,7 +231,7 @@ priv fn Live.paint(mut l: Live, mut w: Word, mut sh: ui.Window, scale: f32) need
     l.s.art_size = ui.Size { w: (cols * side).to_f32() / scale, h: (rows * side).to_f32() / scale }
 }
 
-priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync.Channel<drain.work.Event>, cancel: std.sync.Atomic<u32>, tally: std.sync.Atomic<u64>) needs { drain.shell.Win, std.sys.Fs, std.sys.Clock, ui.WindowHost, ui.desktop.Host } {
+priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync.Channel<drain.work.Event>, cancel: std.sync.Atomic<u32>, tally: std.sync.Atomic<u64>) needs { drain.shell.Win, drain.proc.Procs, std.sys.Fs, std.sys.Clock, ui.WindowHost, ui.desktop.Host } {
     if !o.trace.is_empty() { std.sys.write_text(o.trace, "") catch { std.sys.IoError { .. } => return } }
     let r = ui.app.Runner.open<Win, drain.app.Msg>()
     r.set_quit_policy(.Explicit)
@@ -248,6 +256,7 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
     let logo_scale: f32 = 0.0
     let word = Word {}
     let painted_at: u64 = 0
+    let looked_at: u64 = 0
     let watch: Option<ui.FdWake> = .None
     if !o.tray { l.show(); opening = true }
     while true {
@@ -297,6 +306,8 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
             l.want = .None
             if drain.shell.picked() is .Some(path) { want.send(path, jobs) }
         }
+        // What is in memory changes on its own. Nobody moves the list under somebody who is answering.
+        if l.open && l.s.tab == .Memory && l.s.screen == .Home && !l.s.sure && ms - looked_at >= LOOK_MS { l.s.todo.push(.Look); looked_at = ms; dirty = true }
         l.work(jobs, cancel)
         if !l.s.running() { told = false }
         else if !l.open && !told {

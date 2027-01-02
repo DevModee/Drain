@@ -86,6 +86,7 @@ pub fn settings(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
             }
         }
         drain.look.toggle(mut v, "old", l.t("Tell me about old projects", "Avisar si hay proyectos viejos"), l.t("When you leave them for ${drain.engine.OLD_DAYS} days. Once a week at most.", "Si no los tocás hace ${drain.engine.OLD_DAYS} días. Como máximo una vez por semana."), set.old, .OldNotice)
+        if drain.proc.supported() { drain.look.toggle(mut v, "memory", l.t("Tell me about programs left in memory", "Avisar si quedan programas en memoria"), l.t("From 1 GB. Once a day at most, and it closes nothing.", "Desde 1 GB. Como máximo un aviso por día, y no cierra nada."), set.memory, .MemoryNotice) }
         drain.look.toggle(mut v, "auto", l.t("Open Drain when you sign in", "Abrir Drain al iniciar sesión"), "", s.autostart, .Autostart)
         drain.look.gap(mut v, "ge", 10.0)
         drain.look.link(mut v, "news", l.t("What's new", "Novedades"), drain.look.SOFT, .Go(.News))
