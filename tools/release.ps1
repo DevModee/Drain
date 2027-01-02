@@ -43,6 +43,10 @@ $version = [regex]::Match((Get-Content package.blood -Raw), 'version: "([^"]+)"'
 Copy-Item docs\GUIDE.md, docs\GUIA.md, docs\LICENSES.txt $out
 New-Item -ItemType Directory -Force "$out\tools" | Out-Null
 Copy-Item tools\demo.ps1 "$out\tools\demo.ps1"
-$lines = foreach ($name in 'drain.exe', 'drain-cli.exe', 'GUIDE.md', 'GUIA.md', 'LICENSES.txt', 'VERSION.txt', 'tools/demo.ps1') { '{0}  {1}' -f (Get-FileHash "$out\$name" -Algorithm SHA256).Hash.ToLower(), $name }
+# Both programs together, which is what winget installs.
+$zip = "drain-$version-windows-x64.zip"
+Remove-Item "$out\drain-*-windows-x64.zip" -ErrorAction SilentlyContinue
+Compress-Archive -Path "$out\drain.exe", "$out\drain-cli.exe", LICENSE, "$out\LICENSES.txt", "$out\GUIDE.md" -DestinationPath "$out\$zip"
+$lines = foreach ($name in 'drain.exe', 'drain-cli.exe', $zip, 'GUIDE.md', 'GUIA.md', 'LICENSES.txt', 'VERSION.txt', 'tools/demo.ps1') { '{0}  {1}' -f (Get-FileHash "$out\$name" -Algorithm SHA256).Hash.ToLower(), $name }
 [IO.File]::WriteAllText("$PWD\$out\SHA256SUMS.txt", ($lines -join "`n") + "`n")
 $lines
