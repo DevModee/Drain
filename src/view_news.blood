@@ -1,0 +1,61 @@
+/// What's new: the picture on top, the changes of a version below.
+namespace drain.view_news
+
+/// Where the text starts. The picture ends in loose pixels a little further down.
+const TOP: f32 = 238.0
+
+priv fn icon_of(m: drain.news.Mark) -> drain.look.Icon {
+    match m { .New => .Star, .Disk => .Layers, .Terminal => .Terminal, .Bell => .Bell, .Memory => .Chip, .Move => .Refresh, .System => .Cube }
+}
+
+priv fn tint(m: drain.news.Mark) -> u32 {
+    match m { .New => drain.look.AMBER, .Disk => drain.look.LAVENDER, .Terminal => drain.look.MINT, .Bell => drain.look.AMBER, .Memory => drain.look.HOT, .Move => drain.look.HOT, .System => drain.look.LAVENDER }
+}
+
+pub fn news(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
+    let l = s.lang()
+    let all = drain.news.releases(l)
+    let r = all[std.num.min(s.release, all.len() - 1)]
+    v.rect("picture", ui.Box { w: .Fill, h: drain.look.fixed(TOP) })
+    v.describe_label("Drain ${r.version}")
+    let pad = drain.look.PAD
+    v.on_input({ move e => match e.kind {
+        .Move => .Send(.Point { x: e.x + pad, y: e.y + pad })
+        .Down { .. } => .Send(.Scatter)
+        .Leave => .Send(.Unpoint)
+        _ => .Pass
+    } })
+    v.row("head", ui.Box { h: drain.look.fixed(30.0), align: .Center, gap: 3.0 }) { mut v =>
+        drain.look.text(mut v, "t", l.t("What's new", "Novedades"), 18.0, drain.look.SEMI, drain.look.TEXT)
+        v.describe_heading()
+        v.space()
+        for i in 0..all.len() { version(s, mut v, all[i].version, i) }
+    }
+    drain.look.gap(mut v, "g1", 8.0)
+    v.scroll("changes-${s.release}", ui.Box { h: .Fill, gap: 13.0 }) { mut v =>
+        for i in 0..r.changes.len() {
+            let c = r.changes[i]
+            v.row("c-$i", ui.Box { gap: 11.0 }) { mut v =>
+                let st = v.style(ui.Style { radius: 9.0, bg: .Some(drain.look.wash(tint(c.mark), 0.24)) })
+                v.col("i", ui.Box { w: drain.look.fixed(32.0), h: drain.look.fixed(32.0), align: .Center, justify: .Center, style: st }) { mut v => drain.look.icon(mut v, "k", icon_of(c.mark), 17.0, tint(c.mark)) }
+                v.decorative()
+                v.col("t", ui.Box { gap: 1.0 }) { mut v =>
+                    drain.look.text(mut v, "a", c.title, 13.0, drain.look.SEMI, drain.look.TEXT)
+                    drain.look.para(mut v, "b", c.text, 12.0, drain.look.SOFT)
+                }
+            }
+        }
+        drain.look.gap(mut v, "end", 6.0)
+    }
+    drain.look.gap(mut v, "g2", 10.0)
+    drain.look.button(mut v, "go", l.t("Continue", "Continuar"), .Primary, 0.0, .Back)
+}
+
+priv fn version(s: drain.app.State, mut v: ui.View<drain.app.Msg>, name: str, i: u64) {
+    let on = s.release == i
+    let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), ..drain.look.press(v.scope_id().child(name), 8.0, if on { .Some(drain.look.wash(0xFFFFFF, 0.14)) } else { .None }) })
+    v.row(name, ui.Box { w: .Hug, h: drain.look.fixed(26.0), align: .Center, style: st }) { mut v => drain.look.text(mut v, "t", name, 12.0, drain.look.MEDIUM, if on { drain.look.TEXT } else { drain.look.DIM }) }
+    v.on_click(.Release(i))
+    v.describe_radio(on)
+    v.describe_label("${s.lang().t("Version", "Versión")} $name")
+}

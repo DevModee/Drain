@@ -9,6 +9,7 @@ pub fn draw(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: base }) { mut v =>
         v.canvas_static("glow", ui.Size { w: drain.look.W, h: 160.0 }, { mut c => drain.look.glow(mut c) })
         v.decorative()
+        if s.screen == .News && s.stage.leaving < 0.0 { picture(s, mut v) }
         let page = v.style(ui.Style { fade_enter: s.fade, transition: .Curve(motion.LEAD.enter), pad: ui.Insets.all(drain.look.PAD - 1.0) })
         v.col("p-${s.screen}", ui.Box { w: .Fill, h: .Fill, style: page }) { mut v =>
             if !s.broken.is_empty() { broken(s, mut v) }
@@ -19,11 +20,21 @@ pub fn draw(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
                 .Held => drain.view_held.held(s, mut v)
                 .Settings => drain.view_settings.settings(s, mut v)
                 .About => drain.view_settings.about(s, mut v)
+                .News => drain.view_news.news(s, mut v)
             } }
         }
+        // While it closes it goes over everything.
+        if s.stage.leaving >= 0.0 { picture(s, mut v) }
     }
     v.key(ui.KeyIn.Escape, ui.Mods {}, .Back)
     v.key(ui.KeyIn.F { n: 5 }, ui.Mods {}, .Scan)
+}
+
+/// The pixels of the news. `main` paints them for the exact size of this screen.
+priv fn picture(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
+    if s.art.is_none() { return }
+    v.image("news", s.art_size, s.art)
+    v.decorative()
 }
 
 /// Header of the inner screens.

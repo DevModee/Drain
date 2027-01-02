@@ -2,7 +2,7 @@
 namespace drain.app
 
 @derive(Copy, Eq, Show)
-pub enum Screen { Home, Review, Report, Held, Settings, About }
+pub enum Screen { Home, Review, Report, Held, Settings, About, News }
 
 /// What the home list shows.
 @derive(Copy, Eq, Show)
@@ -66,6 +66,12 @@ pub enum Msg {
     Autostart
     Star
     NoStar
+    /// One of the versions in the news.
+    Release(u64)
+    /// The pointer over their picture, in points.
+    Point { x: f32, y: f32 }
+    Unpoint
+    Scatter
     DismissNotice
     DismissError
 }
@@ -160,6 +166,15 @@ pub struct State {
     pub freeing: u64 = 0
     /// Empty until the window can hold images.
     pub logos: Map<str, Logo> = Map.new()
+    /// The news: their clock, the version in sight and where to go afterwards.
+    pub stage: drain.news.Stage = drain.news.Stage {}
+    pub release: u64 = 0
+    pub after: Screen = .Home
+    /// Picture of the news on the graphics card, and how much of the window it takes.
+    pub art: ui.ImageId = ui.ImageId.none()
+    pub art_size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    /// Somebody asked the system for less motion.
+    pub still: bool = false
 }
 
 pub fn State.lang(s: State) -> drain.lang.Lang { s.view.settings.lang }
@@ -186,12 +201,34 @@ pub fn State.running(s: State) -> bool { s.busy is .Moving | .Purging }
 pub fn State.holds(s: State) -> bool { !s.running() && (s.screen == .Review || s.busy != .No) }
 
 priv fn State.go(mut s: State, to: Screen) {
+    if to == .News && s.screen != .News {
+        s.after = if s.screen is .Settings | .About { s.screen } else { .Home }
+        s.release = 0
+        s.stage = if s.still { drain.news.still() } else { drain.news.Stage {} }
+    }
     s.fade = s.screen != to
     s.screen = to
     s.tools_open = false
     s.error = ""
     s.done = ""
     s.conflict = ""
+}
+
+/// The picture of the news is in sight, also while it sweeps the window.
+pub fn State.showing(s: State) -> bool { s.screen == .News || s.stage.leaving >= 0.0 }
+
+/// The news go away behind their own pixels.
+priv fn State.leave_news(mut s: State) {
+    let after = s.after
+    if s.still { s.go(after) } else if s.stage.leaving < 0.0 { s.stage.leaving = 0.0 }
+}
+
+/// Moves the clock of the news.
+pub fn State.tick(mut s: State, seconds: f32) {
+    s.stage.step(seconds)
+    let after = s.after
+    if s.screen == .News && s.stage.covered() { s.go(after); s.fade = false }
+    if s.stage.ended() { s.stage.leaving = -1.0 }
 }
 
 priv fn State.settings(mut s: State, to: drain.store.Settings) { s.ask(.SetSettings { to }) }
@@ -204,6 +241,7 @@ pub fn State.back(mut s: State) -> bool {
     if s.tools_open { s.tools_open = false; return true }
     let to: Screen = match s.screen {
         .Home => return false
+        .News => { s.leave_news(); return true }
         .Review => if s.plan is .Some(p) && p.kind == .Purge { .Held } else { .Home }
         .About => .Settings
         _ => .Home
@@ -297,6 +335,10 @@ pub fn update(mut s: State, move m: Msg) {
         .Autostart => s.todo.push(.Autostart(!s.autostart))
         .Star => { s.todo.push(.OpenRepo); s.no_star() }
         .NoStar => s.no_star()
+        .Release(i) => if s.release != i { s.release = i; s.stage.formed = if s.still { 60.0 } else { 0.1 }; s.stage.idle = 0.0 }
+        .Point { x, y } => { s.stage.x = x; s.stage.y = y; s.stage.over = true; s.stage.idle = 0.0 }
+        .Unpoint => { s.stage.over = false; s.stage.idle = 0.0 }
+        .Scatter => if !s.still { s.stage.formed = 0.1; s.stage.idle = 0.0 }
         .DismissNotice => s.ask(.DismissNotice)
         .DismissError => { s.error = "" }
     }
@@ -322,6 +364,11 @@ pub fn State.take(mut s: State, move e: drain.work.Event) -> str {
             // The first time there is nothing to choose: it searches and measures without being asked.
             if s.view.results is .None && !s.started { s.scan() }
             s.started = true
+            if s.view.news && s.screen == .Home && s.busy == .No {
+                s.view.news = false
+                s.go(.News)
+                s.ask(.NewsSeen)
+            }
             s.digest()
         }
         .Started => { s.scanning = true }
