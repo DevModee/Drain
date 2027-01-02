@@ -48,6 +48,17 @@ A folder named `build` or `cache` proves nothing on its own. Drain looks for the
 
 Once a week at most, Drain tells you how much is sitting in projects you have not touched for 30 days, if it is over 1 GB. It only tells you. You can turn that off in Settings.
 
+## Programs left in memory
+
+On Windows, the Memory tab lists the dev servers, MCP servers, test browsers and compilers that stayed open after the terminal or the agent that started them was gone, with their project and the RAM they use. Nothing starts selected, and closing asks first. The ones still in use are shown with who uses them, and cannot be closed from Drain. Your browser, your editor and your other apps are not in the list.
+
+<p align="center">
+  <img src="docs/img/memory.png" width="264" alt="Memory tab with 129 MB in three programs nobody uses, all selected">
+  <img src="docs/img/news.png" width="264" alt="What changed in 0.5.0, under the version drawn with pixels">
+</p>
+
+<p align="center"><sub>Left, three programs started for the capture. Right, the screen that opens once after an update.</sub></p>
+
 ## In a terminal
 
 `drain-cli` is the same Drain without the window. Run it alone for the screen below, or give it a command.
@@ -62,9 +73,12 @@ drain-cli list --old            projects nobody touched for 30 days
 drain-cli clean storefront      move it to quarantine
 drain-cli restore storefront    put it back
 drain-cli free --all            delete what is in quarantine for good
+drain-cli ps                    programs left in memory, on Windows
+drain-cli stop storefront       close the ones of that project
+drain-cli news                  what changed in this version
 ```
 
-Add `--json` to any command to use it from a script or an agent. `clean` and `free` ask first, and do nothing without `--yes` when nobody can answer. The [guide](docs/GUIDE.md#in-a-terminal) has the rest.
+Add `--json` to any command to use it from a script or an agent. `clean`, `free` and `stop` ask first, and do nothing without `--yes` when nobody can answer. The [guide](docs/GUIDE.md#in-a-terminal) has the rest.
 
 ## Cleaning can be undone
 
@@ -113,7 +127,7 @@ The made-up profile takes about 10 GB. `-Scale 0.1` makes it a tenth of that. On
 
 | | Result | Target |
 | --- | --- | --- |
-| Executable | 3.15 MB (2.56 MB the terminal one) | under 10 MB |
+| Executable | 3.31 MB (2.72 MB the terminal one) | under 10 MB |
 | Memory in the tray, panel never opened | 1.8 MB (7.0 MB committed) | under 15 MB |
 | Memory in the tray, after using the panel | 1.2 MB (15.6 MB committed) | under 15 MB |
 | Idle CPU, before and after using the panel | 0.00 % and 0.00 % | under 0.1 % |
@@ -126,7 +140,7 @@ The made-up profile takes about 10 GB. `-Scale 0.1` makes it a tenth of that. On
 
 The panel stays ready for 30 seconds after it closes and uses 82 MB while open or ready. Then the window and its graphics memory are released.
 
-Measured on 31 December 2026 with the release build of 0.3.0 and Blood 0.0.28, except the size, which is from 0.4.1. Ryzen 5 5600G (12 threads), 16 GB, integrated Radeon with driver 31.0.21925.1001, Windows 11 build 26200, SATA SSD.
+Measured on 31 December 2026 with the release build of 0.3.0 and Blood 0.0.28, except the size, which is from 0.5.0. Ryzen 5 5600G (12 threads), 16 GB, integrated Radeon with driver 31.0.21925.1001, Windows 11 build 26200, SATA SSD.
 
 - Memory is the private working set after 60 seconds of rest. Drain hands unused pages back to Windows when the panel closes, so the private committed figure is listed too.
 - Idle CPU is process time over 60 seconds, divided by all 12 threads.
@@ -147,12 +161,13 @@ blood build drain.bench.main -o build/drain-bench.exe
 
 The rules, the scanner, the quarantine, the stored state and the interface are Blood, and the window uses Blood's own `ui` package. The entry point is [src/main.blood](src/main.blood). The terminal version starts at [src/cli.blood](src/cli.blood), draws with Blood's `tui` package and shares everything else.
 
-Two native files are linked into the same executable, because some system calls need callbacks or structures that are simpler to handle there:
+Three native files are linked into the same executable, because some system calls need callbacks or structures that are simpler to handle there:
 
 - The shell: tray icon, single instance, menu, notices, panel position and start at sign in. [Win32](native/drain_shell.c), [AppKit](native/drain_shell_mac.m) and [D-Bus](native/drain_shell_linux.c).
 - The disk: opening, listing, moving and deleting by handle, without following links. [Windows](native/drain_fs.c), and [macOS and Linux](native/drain_fs_unix.c).
+- The programs: listing them with their memory, and closing one by its number and start time. [Windows](native/drain_proc.c), and an [empty version](native/drain_proc_unix.c) for macOS and Linux.
 
-Neither decides what can be cleaned. The manifest lists each C function Blood may call.
+None of them decides what can be cleaned or closed. The manifest lists each C function Blood may call.
 
 On Windows the panel is drawn by WARP, the software renderer the system includes. On the test machine, the graphics driver kept a thread spinning and 124 MB in use after the window closed. `BLOOD_UI_PREFER_WARP=0` uses the graphics card.
 
