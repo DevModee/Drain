@@ -1,0 +1,127 @@
+/// The news: when they open, how they close and what the picture shows.
+namespace drain.news_tests
+
+const MS: f32 = 0.05
+
+priv fn updated() -> drain.app.State {
+    let v = drain.app_tests.view()
+    v.news = true
+    let s = drain.app.State { now: 3_700_000 }
+    let _ = s.take(.View { view: v })
+    s
+}
+
+priv fn run(mut s: drain.app.State, seconds: f32) {
+    let n = (seconds / MS + 0.5).to_u64()
+    for _ in 0..n { s.tick(MS) }
+}
+
+test "the news open once after an update and sweep back to the list" {
+    let s = updated()
+    assert s.screen == .News && s.todo.len() == 1 && s.todo[0] is .Ask(.NewsSeen)
+    let _ = s.take(.View { view: drain.app_tests.view() })
+    assert s.screen == .News && s.todo.len() == 1
+    run(mut s, 2.0)
+    drain.app.update(mut s, .Release(2))
+    assert s.release == 2 && s.stage.formed < 0.2 && s.stage.age > 1.9
+    assert s.back() && s.screen == .News
+    run(mut s, drain.news.COVER + 0.1)
+    assert s.screen == .Home && s.showing()
+    run(mut s, drain.news.CLEAR)
+    assert !s.showing() && !s.back()
+}
+
+test "the news go back to where they were asked for, and wait for work in progress" {
+    let s = drain.app_tests.ready()
+    drain.app.update(mut s, .Go(.Settings))
+    drain.app.update(mut s, .Go(.News))
+    drain.app.update(mut s, .Back)
+    run(mut s, 1.5)
+    assert s.screen == .Settings && !s.showing()
+    // With less motion there is no clock: it closes at once and nothing asks for frames.
+    s.still = true
+    drain.app.update(mut s, .Go(.News))
+    assert s.stage.pace() == 0
+    drain.app.update(mut s, .Back)
+    assert s.screen == .Settings && !s.showing()
+    // A review is not interrupted.
+    let busy = drain.app_tests.ready()
+    drain.app.update(mut busy, .Go(.Held))
+    let v = drain.app_tests.view()
+    v.news = true
+    let _ = busy.take(.View { view: v })
+    assert busy.screen == .Held
+}
+
+test "the picture stops asking for frames when nobody touches it" {
+    let s = drain.news.Stage {}
+    assert s.pace() == drain.news.FAST_MS
+    for _ in 0..50u64 { s.step(0.1) }
+    assert s.pace() == drain.news.SLOW_MS
+    for _ in 0..150u64 { s.step(0.1) }
+    assert s.pace() == 0
+    s.over = true
+    s.idle = 0.0
+    s.step(0.1)
+    assert s.pull > 0.5 && s.pace() == drain.news.FAST_MS
+}
+
+priv fn seen(px: Vec<u8>, side: u64, row: u64) -> u64 {
+    let n: u64 = 0
+    for x in 0..132 * side { if px[(row * side * 132 * side + x) * 4 + 3] == 255 { n += 1 } }
+    n
+}
+
+priv fn closing(word: Vec<(f32, f32)>, at: f32) -> Vec<u8> { drain.dither.paint(132, 213, 1, word, drain.news.Stage { leaving: at, ..drain.news.still() }.pose(213.0)) }
+
+test "the picture covers the window, uncovers it and leaves nothing behind" {
+    let rows: f32 = 213.0
+    let word = drain.dither.cells("0.5.0", 132)
+    assert word.len() > 800
+    let rest = drain.dither.paint(132, 213, 1, word, drain.news.still().pose(rows))
+    assert rest.len() == 132 * 213 * 4 && seen(rest, 1, 2) == 132 && seen(rest, 1, 100) == 0
+    // The version is there, in its own color.
+    let (x, y) = word[word.len() / 2]
+    let at = (y.to_u64() * 132 + x.to_u64()) * 4
+    assert rest[at] == 255 && rest[at + 1] == 0xF8 && rest[at + 2] == 0xEC
+    let full = closing(word, drain.news.COVER)
+    for y in 0..213u64 { assert seen(full, 1, y) == 132 }
+    let end = closing(word, drain.news.COVER + drain.news.CLEAR)
+    for y in 0..213u64 { assert seen(end, 1, y) == 0 }
+    // Twice the pixels for each cell on a dense screen.
+    assert drain.dither.paint(132, 10, 2, word, drain.news.still().pose(rows)).len() == 264 * 20 * 4
+}
+
+test "the pointer pushes the version and every digit can be drawn" {
+    let word = drain.dither.cells("0.5.0", 132)
+    let moved: u64 = 0
+    let p = drain.dither.Pose { bottom: 80.0, drawn: 2.0, x: 66.0, y: 34.0, pull: 1.0 }
+    for at in word { if drain.dither.place(at, 132.0, p) is .Some((x, y, _)) && (x != at.0 || y != at.1) { moved += 1 } }
+    assert moved > 50 && moved < word.len()
+    for c in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "."] { assert !drain.dither.cells(c, 132).is_empty() }
+}
+
+test "the version in the news is the one of the program" {
+    for l in [drain.lang.Lang.English, drain.lang.Lang.Spanish] {
+        let all = drain.news.releases(l)
+        assert all[0].version == drain.app.VERSION
+        for r in all { assert !r.changes.is_empty() }
+    }
+}
+
+test "a first install has no news, and an update shows them once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files } {
+        let t = std.r#test.TempDir.with_prefix("drain")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = drain.fixture.root(t)?
+        drain.fixture.cargo(drain.os.native("$r/dev/vein"), 100_000)?
+        let g = drain.fixture.engine(r)?
+        assert !g.view().news
+        g.store.state.seen = ""
+        g.store.save()?
+        let after = drain.engine.open(drain.fixture.config(r))?
+        assert after.view().news
+        after.news_seen()?
+        assert !after.view().news && !drain.engine.open(drain.fixture.config(r))?.view().news
+    }
+}
