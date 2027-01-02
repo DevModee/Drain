@@ -21,6 +21,8 @@ pub struct Settings {
     pub notices: bool = false
     /// Tell about the projects nobody touches.
     pub old: bool = true
+    /// Tell about the programs development tools left in memory.
+    pub memory: bool = false
     pub threshold_gb: u64 = 5
     pub daily: bool = false
     pub paused: bool = false
@@ -65,6 +67,7 @@ pub struct State {
     pub freed: u64 = 0
     pub last_notice: i64 = 0
     pub last_old: i64 = 0
+    pub last_memory: i64 = 0
     /// Newest first.
     pub scans: Vec<ScanRow> = []
 }

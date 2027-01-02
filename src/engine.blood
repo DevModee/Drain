@@ -8,6 +8,9 @@ const DAY_MS: i64 = 86_400_000
 pub const OLD_DAYS: i64 = 30
 /// The notice about old projects comes back after this long, if they are still there.
 const OLD_EVERY_MS: i64 = 7 * DAY_MS
+/// How often it looks at the memory when somebody asked for that notice, and from how much it speaks.
+const MEMORY_EVERY_MS: i64 = 3_600_000
+const MEMORY_BYTES: u64 = 1_073_741_824
 const GB: f64 = 1073741824.0
 
 pub struct Config {
@@ -122,6 +125,7 @@ pub struct Engine {
     priv notice: str = ""
     /// Count of jobs done on the data, by this Drain or another one.
     priv turn: u64 = 0
+    priv memory_seen: i64 = 0
 }
 
 priv fn no(why: str) fails { drain.store.Problem } { fail drain.store.Problem { why: why.clone() } }
@@ -732,6 +736,24 @@ pub fn Engine.next_old_in(g: Engine, now: i64) -> Option<i64> {
     let s = g.store.state
     if !s.settings.old || s.scans.is_empty() { return .None }
     .Some(std.num.max(s.last_old + OLD_EVERY_MS - now, 0))
+}
+
+/// Text of the notice about what was left in memory, once a day at most. It closes nothing.
+pub fn Engine.memory_notice(mut g: Engine, l: drain.proc.Look, now: i64) -> str needs { drain.os.Files } fails { drain.store.Problem } {
+    g.memory_seen = now
+    let bytes = l.left_bytes()
+    if !g.store.state.settings.memory || bytes < MEMORY_BYTES { return "" }
+    g.store.state.last_memory = now
+    g.store.save()?
+    let lang = g.store.state.settings.lang
+    lang.t("${drain.text.size(lang, bytes)} of memory in programs nobody uses. Open Drain to choose which to close.", "${drain.text.size(lang, bytes)} de memoria en programas que nadie usa. Abrí Drain para elegir cuáles cerrar.")
+}
+
+/// Milliseconds until the next look at the memory, or `.None` if nobody asked for it.
+pub fn Engine.next_memory_in(g: Engine, now: i64) -> Option<i64> {
+    let s = g.store.state
+    if !s.settings.memory || !drain.proc.supported() { return .None }
+    .Some(std.num.max(std.num.max(g.memory_seen + MEMORY_EVERY_MS, s.last_memory + DAY_MS) - now, 0))
 }
 
 /// Milliseconds until the next daily scan, or `.None` if it does not apply.

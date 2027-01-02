@@ -19,6 +19,8 @@ pub enum Job {
     Refresh
     /// See whether there are old projects worth a notice.
     Old
+    /// See whether enough was left in memory for a notice.
+    Memory
     Scan
     AddRoot { path: str, kind: drain.rules.RootKind }
     RemoveRoot { id: u64 }
@@ -67,7 +69,7 @@ priv fn tell(out: std.sync.Channel<Event>, move e: Event) needs { Bell } {
     if out.send(move e) is .Ok(_) { Bell.ring() }
 }
 
-pub fn run(config: drain.engine.Config, jobs: std.sync.Channel<Job>, out: std.sync.Channel<Event>, cancel: std.sync.Atomic<u32>, tally: std.sync.Atomic<u64>) needs { drain.os.Files, Bell, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+pub fn run(config: drain.engine.Config, jobs: std.sync.Channel<Job>, out: std.sync.Channel<Event>, cancel: std.sync.Atomic<u32>, tally: std.sync.Atomic<u64>) needs { drain.os.Files, drain.proc.Procs, Bell, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let .Some(g) = open(config, out, cancel) else { return }
     tell(out, .View { view: g.view() })
     // After an automatic job that could not finish, it waits before repeating.
@@ -116,7 +118,8 @@ priv fn enter(mut g: drain.engine.Engine, tries: u64, cancel: std.sync.Atomic<u3
 priv fn plan(g: drain.engine.Engine, now: i64) -> (Option<i64>, Job) {
     let scan = g.next_scan_in(now)
     let old = g.next_old_in(now)
-    if old is .Some(o) { if scan is .Some(s) && s <= o { (scan, .Scan) } else { (old, .Old) } } else { (scan, .Scan) }
+    let (wait, next): (Option<i64>, Job) = if old is .Some(o) { if scan is .Some(s) && s <= o { (scan, .Scan) } else { (old, .Old) } } else { (scan, .Scan) }
+    if g.next_memory_in(now) is .Some(m) && !(wait is .Some(w) && w <= m) { (.Some(m), .Memory) } else { (wait, next) }
 }
 
 /// Waits for a request. `.None` if the application closed. Once the time is up, `next` is due.
@@ -135,10 +138,11 @@ priv fn pace(out: std.sync.Channel<Event>, mut last: u64, at: drain.engine.Step)
     if t - last > STEP_NS || at.done == 0 { last = t; tell(out, .Step { at: at.clone() }) }
 }
 
-priv fn serve(mut g: drain.engine.Engine, move job: Job, out: std.sync.Channel<Event>, cancel: std.sync.Atomic<u32>, tally: std.sync.Atomic<u64>) needs { drain.os.Files, Bell, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { drain.store.Problem } {
+priv fn serve(mut g: drain.engine.Engine, move job: Job, out: std.sync.Channel<Event>, cancel: std.sync.Atomic<u32>, tally: std.sync.Atomic<u64>) needs { drain.os.Files, drain.proc.Procs, Bell, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { drain.store.Problem } {
     match move job {
         .Refresh => {}
         .Old => { let text = g.old_notice(now_ms())?; if !text.is_empty() { tell(out, .Notice { text }) } }
+        .Memory => { let text = g.memory_notice(drain.proc.look(now_ms()), now_ms())?; if !text.is_empty() { tell(out, .Notice { text }) } }
         .Scan => {
             tell(out, .Started)
             let last: u64 = 0
