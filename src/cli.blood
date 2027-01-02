@@ -26,7 +26,7 @@ pub struct Options {
     pub bad: str = ""
 }
 
-const COMMANDS: [str; 8] = ["scan", "status", "list", "clean", "held", "restore", "free", "help"]
+const COMMANDS: [str; 11] = ["scan", "status", "list", "clean", "held", "restore", "free", "ps", "stop", "news", "help"]
 
 pub fn read(args: Vec<str>) -> Options {
     let o = Options {}
@@ -59,7 +59,7 @@ pub fn read(args: Vec<str>) -> Options {
 priv fn out(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out_no_sigpipe("$line\n") catch { std.sys.IoError { .. } => return } }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
+    provide { std.sys.Host, std.tasks.PoolTasks, drain.os.Files, drain.proc.Procs, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
         let o = read(std.os.args())
         if !o.bad.is_empty() { std.sys.Stdio.eprintln("${o.bad}\n\n${usage(.English)}"); return USAGE }
         if o.command == "version" { out("Drain ${drain.app.VERSION}"); return OK }
@@ -89,6 +89,9 @@ Drain finds build output, dependencies and caches, and lets you choose what to c
   drain-cli held               what is in quarantine
   drain-cli restore WHAT       put it back in its place
   drain-cli free WHAT          delete it from quarantine for good
+  drain-cli ps                 programs your tools left in memory. Windows only
+  drain-cli stop WHAT          close them: a number from ps, a name, a project or --all
+  drain-cli news               what changed in this version, or in every one with --all
 
 WHAT is a project, a folder or an ID, or one of these:
   --all           everything that can be cleaned. In list, also what is only measured
@@ -96,7 +99,7 @@ WHAT is a project, a folder or an ID, or one of these:
   --tool NAME     only one kind, such as Rust or Node
 
   --json          print JSON, always in English
-  --yes           do not ask. Without it, clean and free do nothing when nobody can answer
+  --yes           do not ask. Without it, clean, free and stop do nothing when nobody can answer
   --aside         restore next to the folder that took its place
   --lang en|es    language
   --data FOLDER   use another data folder
@@ -114,6 +117,9 @@ Drain busca compilaciones, dependencias y cachés, y te deja elegir qué limpiar
   drain-cli held               lo que hay en la cuarentena
   drain-cli restore QUÉ        lo devuelve a su lugar
   drain-cli free QUÉ           lo borra de la cuarentena para siempre
+  drain-cli ps                 programas que tus herramientas dejaron en memoria. Solo Windows
+  drain-cli stop QUÉ           los cierra: un número de ps, un nombre, un proyecto o --all
+  drain-cli news               qué cambió en esta versión, o en todas con --all
 
 QUÉ es un proyecto, una carpeta o un ID, o una de estas opciones:
   --all           todo lo que se puede limpiar. En list, también lo que solo se mide
@@ -121,7 +127,7 @@ QUÉ es un proyecto, una carpeta o un ID, o una de estas opciones:
   --tool NOMBRE   un solo tipo, como Rust o Node
 
   --json          imprime JSON, siempre en inglés
-  --yes           no pregunta. Sin esto, clean y free no hacen nada si nadie puede responder
+  --yes           no pregunta. Sin esto, clean, free y stop no hacen nada si nadie puede responder
   --aside         restaura al lado de la carpeta que ocupó su lugar
   --lang en|es    idioma
   --data CARPETA  usa otra carpeta de datos
@@ -133,10 +139,15 @@ Códigos de salida: 0 listo, 1 falló, 2 comando mal escrito, 3 falta --yes, 4 h
 
 priv fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
 
-priv fn run(o: Options, c: drain.engine.Config) -> u8 needs { drain.os.Files, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { drain.store.Problem } {
+priv fn run(o: Options, c: drain.engine.Config) -> u8 needs { drain.os.Files, drain.proc.Procs, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { drain.store.Problem } {
     let p = drain.term.paint(1)
     if o.command.is_empty() || o.command == "help" { out(std.text.trim(usage(tongue(o, .English)))); return OK }
     if o.command == "scan" { return scan(o, c, p)? }
+    // These need no data: only the language.
+    if o.command == "news" || o.command == "ps" || o.command == "stop" {
+        let l = tongue(o, if drain.engine.peek(c)? is .Some(x) { x.view().settings.lang } else { .English })
+        return if o.command == "news" { news(o, l, p) } else if o.command == "ps" { ps(o, l, p) } else { stop(o, l, p) }
+    }
     // Reading works also while another Drain is busy.
     if o.command == "status" || o.command == "list" || o.command == "held" {
         let g = drain.engine.peek(c)?
@@ -198,6 +209,30 @@ struct Outcome {
     items: Vec<Thing>
     skipped: Vec<Thing>
 }
+
+@derive(std.Json)
+struct Notes { version: str, changes: Vec<str> }
+
+@derive(std.Json)
+struct Program {
+    /// The first one of the group, with what it opened in `programs`.
+    pid: u32
+    name: str
+    project: str
+    /// `left` if nobody uses it, `unsure` or `in_use`.
+    state: str
+    used_by: str
+    bytes: u64
+    started_at: i64
+    ports: Vec<u32>
+    programs: u64
+}
+
+@derive(std.Json)
+struct Memory { left_bytes: u64, ram_free_bytes: u64, ram_total_bytes: u64, items: Vec<Program> }
+
+@derive(std.Json)
+struct Stopped { state: str, bytes: u64, items: Vec<Program>, failed: Vec<str> }
 
 priv fn group(c: drain.rules.Category) -> str { match c { .Builds => "builds", .Agents => "agents", .Deps => "dependencies", .Models => "models" } }
 
@@ -333,6 +368,111 @@ pub fn doing(at: drain.scan.Progress, l: drain.lang.Lang) -> str {
     if at.finding { l.t("Looking for your projects", "Buscando tus proyectos") }
     else if at.checking { l.t("Checking what can be cleaned", "Comprobando qué se puede limpiar") }
     else { "${drain.text.size(l, at.bytes)} ${l.t("in", "en")} ${drain.text.count(l, at.files)} ${l.t("files", "archivos")}" }
+}
+
+/// What changed, with the number in pixels.
+priv fn news(o: Options, l: drain.lang.Lang, p: drain.term.Paint) -> u8 needs { std.sys.Stdio } {
+    let all = drain.news.releases(l)
+    if !o.all { all.truncate(1) }
+    if o.json {
+        let list: Vec<Notes> = []
+        for r in all { let changes: Vec<str> = []; for c in r.changes { changes.push("${c.title}. ${c.text}") }; list.push(Notes { version: r.version.clone(), changes }) }
+        out(std.json.encode_pretty(list))
+        return OK
+    }
+    for bits in drain.cli_screen.picture(all[0].version, drain.news.still(), 76, 11, 11) { out(p.line(bits)) }
+    for r in all {
+        out("\n${p.ink(r.version, .Hot, true)}")
+        for c in r.changes { out("${p.ink(c.title, .Plain, true)}\n${p.ink(c.text, .Dim)}") }
+    }
+    OK
+}
+
+// Left in memory
+
+priv fn state_of(w: drain.proc.Why) -> str { match w { .Gone => "left", .Hidden => "unsure", _ => "in_use" } }
+
+priv fn program(g: drain.proc.Group) -> Program {
+    Program { pid: g.members[0].pid, name: g.label.clone(), project: g.project.clone(), state: state_of(g.why), used_by: g.by.clone(), bytes: g.bytes, started_at: g.since, ports: g.ports.clone(), programs: g.members.len() }
+}
+
+/// A group goes by the number of any of its programs, by its name or by its project.
+priv fn answers(g: drain.proc.Group, word: str) -> bool {
+    if word == std.text.lower(g.label) || word == std.text.lower(g.project) { return true }
+    for m in g.members { if word == "${m.pid}" { return true } } else { false }
+}
+
+/// Programs a word names, or all of them without words.
+pub fn running(o: Options, all: Vec<drain.proc.Group>) -> Vec<drain.proc.Group> {
+    let out: Vec<drain.proc.Group> = []
+    for g in all {
+        let wanted = for w in o.words { if answers(g, std.text.lower(w)) { break true } } else { o.words.is_empty() }
+        if wanted { out.push(g.clone()) }
+    }
+    out
+}
+
+priv fn rows(list: Vec<drain.proc.Group>, l: drain.lang.Lang, p: drain.term.Paint, at: i64) needs { std.sys.Stdio } {
+    for g in list {
+        let size = drain.term.right(drain.text.size(l, g.bytes), 9)
+        let what = if g.ports.is_empty() { g.reason(l) } else { "${g.reason(l)} · ${l.t("port", "puerto")} ${g.ports[0]}" }
+        out("${p.ink(drain.term.right("${g.members[0].pid}", 6), .Dim)} ${p.ink(size, if g.left() { .Warn } else { .Dim })}  ${drain.term.left(g.label, 24)} ${drain.term.left(g.project, 18)} ${p.ink(drain.term.left(drain.text.ago(l, at - g.since), 15), .Dim)} ${p.ink(what, .Dim)}")
+    }
+}
+
+priv fn only_windows(l: drain.lang.Lang) -> bool needs { std.sys.Stdio } {
+    if drain.proc.supported() { return false }
+    std.sys.Stdio.eprintln(l.t("This works only on Windows for now.", "Por ahora funciona solo en Windows."))
+    true
+}
+
+priv fn ps(o: Options, l: drain.lang.Lang, p: drain.term.Paint) -> u8 needs { drain.proc.Procs, std.sys.Stdio, std.sys.Clock } {
+    if only_windows(l) { return FAILED }
+    let look = drain.proc.look(now())
+    let list = running(o, look.groups)
+    if o.json {
+        let items: Vec<Program> = []
+        for g in list { items.push(program(g)) }
+        out(std.json.encode_pretty(Memory { left_bytes: look.left_bytes(), ram_free_bytes: look.free, ram_total_bytes: look.total, items }))
+        return OK
+    }
+    if list.is_empty() { out(l.t("No dev servers, MCP servers, test browsers or compilers are running.", "No hay servidores de desarrollo, servidores MCP, navegadores de prueba ni compiladores abiertos.")); return OK }
+    rows(list, l, p, now())
+    let n = look.left_count()
+    out("\n${p.ink(drain.text.size(l, look.left_bytes()), .Plain, true)} ${l.t("in", "en")} ${drain.text.plural(l, n, l.t("program nobody uses", "programa que nadie usa"), l.t("programs nobody uses", "programas que nadie usa"))}. RAM: ${drain.text.size(l, look.free)} ${l.t("free of", "libres de")} ${drain.text.size(l, look.total)}.")
+    OK
+}
+
+/// `--all` closes only what nobody uses. What it is not sure about has to be named.
+priv fn stop(o: Options, l: drain.lang.Lang, p: drain.term.Paint) -> u8 needs { drain.proc.Procs, std.sys.Stdio, std.sys.Clock } {
+    if only_windows(l) { return FAILED }
+    if o.words.is_empty() && !o.all { std.sys.Stdio.eprintln(l.t("Say what: a number from drain-cli ps, a name, a project or --all.", "Decí qué: un número de drain-cli ps, un nombre, un proyecto o --all.")); return USAGE }
+    let list = running(o, drain.proc.look(now()).groups)
+    let named = !o.words.is_empty()
+    let busy: u64 = 0
+    if named { for g in list { if !g.closable() { busy += 1; std.sys.Stdio.eprintln("${g.label} (${g.members[0].pid}): ${g.reason(l)}.") } } }
+    list.retain({ g => if named { g.closable() } else { g.left() } })
+    let bytes: u64 = 0
+    let keys: Vec<str> = []
+    let items: Vec<Program> = []
+    for g in list { bytes += g.bytes; keys.push(g.key.clone()); items.push(program(g)) }
+    if list.is_empty() {
+        if o.json { out(std.json.encode_pretty(Stopped { state: "done", bytes: 0, items, failed: [] })) } else { out(l.t("Nothing to close.", "No hay nada para cerrar.")) }
+        return if busy > 0 { FAILED } else { OK }
+    }
+    if !o.yes {
+        if o.json { out(std.json.encode_pretty(Stopped { state: "planned", bytes, items: items.clone(), failed: [] })) } else { rows(list, l, p, now()) }
+        let many = drain.text.plural(l, list.len(), l.t("program", "programa"), l.t("programs", "programas"))
+        let ask = l.t("Close $many, ${drain.text.size(l, bytes)}? Whatever they had not saved is lost.", "¿Cerrar $many, ${drain.text.size(l, bytes)}? Lo que no hayan guardado se pierde.")
+        if o.json || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(l.t("Nothing was done. Add --yes to go on.", "No se hizo nada. Agregá --yes para seguir.")); return UNCONFIRMED }
+        if !sure(ask) { return UNCONFIRMED }
+    }
+    let c = drain.proc.stop(keys, now())
+    let failed: Vec<str> = []
+    for (who, why) in c.failed { failed.push("$who: $why"); if !o.json { std.sys.Stdio.eprintln("$who: ${l.say(why)}.") } }
+    if o.json { out(std.json.encode_pretty(Stopped { state: "done", bytes: c.bytes, items, failed })) }
+    else if c.count > 0 { out("${drain.text.plural(l, c.count, l.t("program closed", "programa cerrado"), l.t("programs closed", "programas cerrados"))}. ${l.t("They were using", "Ocupaban")} ${p.ink(drain.text.size(l, c.bytes), .Good, true)}.") }
+    if c.failed.is_empty() && busy == 0 { OK } else { FAILED }
 }
 
 // What changes something
