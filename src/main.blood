@@ -143,7 +143,7 @@ priv fn menu(s: drain.app.State) -> str {
     let l = s.lang()
     let scan = if s.running() { l.t("3\tStop after this folder", "3\tFrenar después de esta carpeta") } else if s.scanning { l.t("3\tCancel the scan", "3\tCancelar la búsqueda") } else { l.t("2\tScan now", "2\tBuscar ahora") }
     let daily = if !s.view.settings.daily { "" } else if s.view.settings.paused { l.t("\n4\tResume the daily scan", "\n4\tReanudar la búsqueda diaria") } else { l.t("\n4\tPause the daily scan", "\n4\tPausar la búsqueda diaria") }
-    "${l.t("1\tOpen", "1\tAbrir")}\n$scan$daily\n${l.t("5\tSettings", "5\tAjustes")}\n\n${l.t("6\tExit", "6\tSalir")}"
+    "${l.t("1\tOpen", "1\tAbrir")}\n$scan$daily\n${l.t("7\tWhat's new", "7\tNovedades")}\n${l.t("5\tSettings", "5\tAjustes")}\n\n${l.t("6\tExit", "6\tSalir")}"
 }
 
 /// Folder picker of the system. `.None` if it was canceled.
@@ -207,6 +207,22 @@ priv fn upload(old: Map<str, drain.app.Logo>, mut sh: ui.Window, scale: f32) -> 
     out
 }
 
+/// The version in the news as loose cells, kept while it does not change.
+struct Word { release: u64 = 0, cols: u64 = 0, cells: Vec<(f32, f32)> = [] }
+
+/// Paints the news at the size of this screen, with whole pixels so the dots stay even.
+priv fn Live.paint(mut l: Live, mut w: Word, mut sh: ui.Window, scale: f32) needs { ui.WindowHost } {
+    let side = std.num.max((3.0 * scale + 0.5).to_u64(), 1)
+    let cols = std.f32.ceil(drain.look.W * scale / side.to_f32()).to_u64()
+    let all = std.f32.ceil(l.h * scale / side.to_f32()).to_u64()
+    let unit = drain.dither.COLS / cols.to_f32()
+    if w.release != l.s.release || w.cols != cols { w = Word { release: l.s.release, cols, cells: drain.dither.cells(drain.news.releases(.English)[l.s.release].version, cols) } }
+    let rows = l.s.stage.rows(all, unit)
+    let px = drain.dither.paint(cols, rows, side, w.cells, l.s.stage.pose(all.to_f32() * unit))
+    l.s.art = sh.replace_image(l.s.art, px, cols * side, rows * side)
+    l.s.art_size = ui.Size { w: (cols * side).to_f32() / scale, h: (rows * side).to_f32() / scale }
+}
+
 priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync.Channel<drain.work.Event>, cancel: std.sync.Atomic<u32>, tally: std.sync.Atomic<u64>) needs { drain.shell.Win, std.sys.Fs, std.sys.Clock, ui.WindowHost, ui.desktop.Host } {
     if !o.trace.is_empty() { std.sys.write_text(o.trace, "") catch { std.sys.IoError { .. } => return } }
     let r = ui.app.Runner.open<Win, drain.app.Msg>()
@@ -230,6 +246,8 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
     let told = false
     // Scale the logos were drawn for. Zero while there are none.
     let logo_scale: f32 = 0.0
+    let word = Word {}
+    let painted_at: u64 = 0
     let watch: Option<ui.FdWake> = .None
     if !o.tray { l.show(); opening = true }
     while true {
@@ -270,6 +288,7 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
             if choice == 2 { drain.app.update(mut l.s, .Scan) }
             if choice == 3 { drain.app.update(mut l.s, if l.s.running() { .StopRun } else { .StopScan }) }
             if choice == 4 { drain.app.update(mut l.s, .Paused) }
+            if choice == 7 { l.show(); opening = true; drain.app.update(mut l.s, .Go(.News)) }
             if choice == 5 { l.show(); drain.app.update(mut l.s, .Go(.Settings)) }
             dirty = true
         }
@@ -297,9 +316,26 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
         if l.s.screen != screen { screen = l.s.screen; moving_until = ms + 260 }
         let turning = l.open && !l.still && l.s.working()
         if turning && ms - turned_at >= ORB_MS { l.s.phase = ms; turned_at = ms; dirty = true }
+        // The news: their clock only runs with the panel in sight.
+        let pace = if l.open && l.s.showing() { l.s.stage.pace() } else { 0 }
+        l.s.still = l.still
+        if l.open && l.s.showing() && (l.s.art.is_none() || word.release != l.s.release || (pace > 0 && ms - painted_at >= pace)) {
+            if r.window(.Panel) is .Some(info) {
+                if pace > 0 { l.s.tick(std.num.min(ms - painted_at, 100).to_f32() / 1000.0) }
+                painted_at = ms
+                if l.s.showing() { r.with_window(.Panel, { mut sh => l.paint(mut word, mut sh, info.scale) }) }
+                dirty = true
+            }
+        }
+        if !l.s.showing() && !l.s.art.is_none() {
+            r.with_window(.Panel, { mut sh => sh.release_image(l.s.art) })
+            l.s.art = ui.ImageId.none()
+            word = Word {}
+            dirty = true
+        }
         if l.open && l.s.busy == .Purging { l.s.freeing = tally.load(.Relaxed) }
         if dirty || ms < moving_until { r.invalidate_all(); r.wake_now() }
-        r.set_idle_wait_ms(if turning { ORB_MS } else if l.open { 5000 } else if l.warm { std.num.max(WARM_MS - std.num.min(ms - hidden_at, WARM_MS), 50) } else { 1 })
+        r.set_idle_wait_ms(if pace > 0 { if turning { std.num.min(pace, ORB_MS) } else { pace } } else if turning { ORB_MS } else if l.open { 5000 } else if l.warm { std.num.max(WARM_MS - std.num.min(ms - hidden_at, WARM_MS), 50) } else { 1 })
         let was_open = l.open
         if !r.next(mut l, { l, mut sh =>
             if l.warm {
@@ -315,7 +351,7 @@ priv fn run(o: Options, jobs: std.sync.Channel<drain.work.Job>, events: std.sync
         // Images live and die with the window.
         if r.window(.Panel) is .Some(info) {
             if info.scale != logo_scale { r.with_window(.Panel, { mut sh => l.s.logos = upload(l.s.logos, mut sh, info.scale) }); logo_scale = info.scale; r.invalidate_all(); r.wake_now() }
-        } else if logo_scale != 0.0 { l.s.logos = Map.new(); logo_scale = 0.0 }
+        } else if logo_scale != 0.0 { l.s.logos = Map.new(); logo_scale = 0.0; l.s.art = ui.ImageId.none() }
 
         // On Linux the tray speaks through a descriptor the window has to watch.
         if r.is_open(.Panel) && drain.shell.fd() >= 0 {

@@ -88,6 +88,7 @@ pub fn settings(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
         drain.look.toggle(mut v, "old", l.t("Tell me about old projects", "Avisar si hay proyectos viejos"), l.t("When you leave them for ${drain.engine.OLD_DAYS} days. Once a week at most.", "Si no los tocás hace ${drain.engine.OLD_DAYS} días. Como máximo una vez por semana."), set.old, .OldNotice)
         drain.look.toggle(mut v, "auto", l.t("Open Drain when you sign in", "Abrir Drain al iniciar sesión"), "", s.autostart, .Autostart)
         drain.look.gap(mut v, "ge", 10.0)
+        drain.look.link(mut v, "news", l.t("What's new", "Novedades"), drain.look.SOFT, .Go(.News))
         drain.look.link(mut v, "about", l.t("About Drain", "Acerca de Drain"), drain.look.SOFT, .Go(.About))
         drain.look.gap(mut v, "gf", 8.0)
     }
@@ -110,6 +111,7 @@ pub fn about(s: drain.app.State, mut v: ui.View<drain.app.Msg>) {
         drain.look.text(mut v, "a", "Drain ${drain.app.VERSION}", 20.0, drain.look.SEMI, drain.look.TEXT)
         drain.look.text(mut v, "b", "by Blood", 13.0, drain.look.REGULAR, drain.look.DIM)
         drain.look.gap(mut v, "g", 6.0)
+        drain.look.link(mut v, "news", l.t("What's new in this version", "Novedades de esta versión"), drain.look.TEXT, .Go(.News))
         drain.look.link(mut v, "star", l.t("Star it on GitHub", "Dejar una estrella en GitHub"), drain.look.TEXT, .Star)
         drain.look.para(mut v, "c", l.t("Written in Blood. Works offline and sends no data.", "Escrito en Blood. Funciona sin conexión y no envía datos."), 12.5, drain.look.SOFT)
         drain.look.para(mut v, "d", l.t("It keeps the list of folders, the sizes of the last 30 days and the quarantine records in ${place()}. It never stores what is inside your files or conversations.", "Guarda la lista de carpetas, los tamaños de los últimos 30 días y el registro de la cuarentena en ${place()}. No guarda el contenido de tus archivos ni de tus conversaciones."), 12.5, drain.look.SOFT)
