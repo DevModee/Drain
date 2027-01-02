@@ -75,10 +75,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        # GitHub often has no macOS 15 machine, so that one only runs when asked for.
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos-15", "macos-26"]' || '["macos-26"]') }}
     runs-on: ${{ matrix.os }}
-    # GitHub often has no machine left with this version. Waiting for one cannot fail the rest.
-    continue-on-error: ${{ matrix.os == 'macos-15' }}
     timeout-minutes: 30
     env:
       MACOSX_DEPLOYMENT_TARGET: "15.0"
